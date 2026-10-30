@@ -27,6 +27,7 @@ _MODULES: dict[str, str] = {
     "build-site": "embodied_learning.wiki.publish.site",
     "build-knowledge-map": "embodied_learning.wiki.publish.knowledge_map",
     "build-mind-omni-reader": "embodied_learning.wiki.publish.mind_omni",
+    "md2html": "embodied_learning.wiki.publish.md2html",
     "check-kb-links": "embodied_learning.wiki.publish.links",
     "serve": "embodied_learning.wiki.publish.server",
     "kb-stats": "embodied_learning.knowledge.inventory",
@@ -40,6 +41,7 @@ _HELP: dict[str, str] = {
     "build-site": "build the static research site from a snapshot",
     "build-knowledge-map": "render the knowledge-base graph",
     "build-mind-omni-reader": "build the mind-omni reader page for one run",
+    "md2html": "convert markdown files/directories into one self-contained HTML",
     "check-kb-links": "audit knowledge/ links, source IDs and locators",
     "serve": "serve the local research wiki",
     "kb-stats": "inventory a KB root: runs, pool full-text / deep-read, wiki topics",
@@ -53,6 +55,7 @@ _PARSER_NAMES = {
     "build-site": "_site_parser",
     "build-knowledge-map": "_knowledge_map_parser",
     "build-mind-omni-reader": "_mind_omni_parser",
+    "md2html": "_md2html_parser",
     "check-kb-links": "_links_parser",
     "serve": "_server_parser",
     "kb-stats": "_kb_stats_parser",
@@ -133,6 +136,37 @@ def _mind_omni_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", type=Path, default=mind_omni.DEFAULT_OUTPUT)
     parser.add_argument("--canonical-url", default=mind_omni.DEFAULT_CANONICAL_URL)
     parser.add_argument("--preview", action="store_true")
+    return parser
+
+
+
+def _md2html_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=md2html.__doc__,
+        epilog=md2html.KNOWN_LIMITATIONS,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("inputs", nargs="+", help="Markdown 文件和/或目录（可混用）")
+    parser.add_argument(
+        "--output",
+        default=None,
+        metavar="PATH",
+        # Raw string (not Path) on purpose: a trailing separator still means
+        # "write into this directory" and pathlib would swallow it.
+        help="输出 HTML 路径；已存在目录或以路径分隔符结尾时写入其中派生名",
+    )
+    parser.add_argument(
+        "--title",
+        default=None,
+        help="<title>/顶栏标题；缺省单页=页标题、多页=输出名去连字符",
+    )
+    parser.add_argument(
+        "--recursive",
+        action="store_true",
+        help="目录递归扫描（默认只扫顶层；`.` 开头项始终跳过）",
+    )
+    parser.add_argument("--force", action="store_true", help="覆盖已存在的输出文件")
+    parser.add_argument("--open", action="store_true", help="写盘后用默认浏览器打开")
     return parser
 
 
@@ -350,6 +384,10 @@ def main(argv: list[str] | None = None) -> int:
 # Console-script alias (pyproject [project.scripts]).
 def serve_main() -> int:
     return dispatch(["serve", *sys.argv[1:]])
+
+
+def md2html_main() -> int:
+    return dispatch(["md2html", *sys.argv[1:]])
 
 
 if __name__ == "__main__":

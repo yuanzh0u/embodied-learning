@@ -109,6 +109,11 @@ class WikiFlagTableTest(unittest.TestCase):
             "-h", "--help", "--kb-root", "--json", "--runs-detail",
         })
 
+    def test_md2html(self):
+        self.assertEqual(_options(self.mod, "md2html"), {
+            "-h", "--help", "--output", "--title", "--recursive", "--force", "--open",
+        })
+
     def test_kb_search(self):
         self.assertEqual(_options(self.mod, "kb-search"), {
             "-h", "--help", "--scope", "--limit", "--kb-root", "--json",
