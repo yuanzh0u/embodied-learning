@@ -252,27 +252,150 @@ class FilterTest(unittest.TestCase):
 
 class CitationsPerYearTest(unittest.TestCase):
     def test_divides_by_age(self) -> None:
+        import datetime as dt
+        as_of = dt.date(2026, 1, 1)
         # 100 citations over ~4 years vs 200 over ~10 years -> velocity favors the younger paper
-        self.assertAlmostEqual(mod.citations_per_year(400, "2022-01-01"), 100.0, places=0)
-        self.assertGreater(mod.citations_per_year(400, "2022-01-01"), mod.citations_per_year(800, "2016-01-01"))
+        self.assertAlmostEqual(mod.citations_per_year(400, "2022-01-01", as_of=as_of), 100.0, places=0)
+        self.assertGreater(
+            mod.citations_per_year(400, "2022-01-01", as_of=as_of),
+            mod.citations_per_year(800, "2016-01-01", as_of=as_of),
+        )
 
     def test_unknown_year_is_zero(self) -> None:
         self.assertEqual(mod.citations_per_year(100, ""), 0.0)
 
+    def test_bare_year_anchors_to_midyear(self) -> None:
+        import datetime as dt
+        # A bare 2022 must not read as "published Jan 2022 at minimum 1 year".
+        age, dated = mod.age_years("2022", as_of=dt.date(2026, 7, 1))
+        self.assertTrue(dated)
+        self.assertAlmostEqual(age, 4.0, places=1)
+
+
+class AgeYearsTest(unittest.TestCase):
+    def test_iso_date_exact(self) -> None:
+        import datetime as dt
+        age, dated = mod.age_years("2025-01-01", as_of=dt.date(2026, 1, 1))
+        self.assertTrue(dated)
+        self.assertAlmostEqual(age, 1.0, places=2)
+
+    def test_missing_is_neutral_and_undated(self) -> None:
+        self.assertEqual(mod.age_years(""), (1.0, False))
+        self.assertEqual(mod.age_years(None), (1.0, False))
+        self.assertEqual(mod.age_years("garbage"), (1.0, False))
+
+    def test_recent_paper_clamped_to_floor(self) -> None:
+        import datetime as dt
+        age, dated = mod.age_years("2026-12-15", as_of=dt.date(2026, 12, 17))
+        self.assertTrue(dated)
+        self.assertAlmostEqual(age, 0.10)
+
+
+class PercentileRankTest(unittest.TestCase):
+    def test_spread(self) -> None:
+        self.assertEqual(mod.percentile_rank([1, 2, 3]), [0.0, 0.5, 1.0])
+
+    def test_single_is_half_not_one(self) -> None:
+        self.assertEqual(mod.percentile_rank([42]), [0.5])
+
+    def test_empty(self) -> None:
+        self.assertEqual(mod.percentile_rank([]), [])
+
+    def test_ties_share_average_rank(self) -> None:
+        self.assertEqual(mod.percentile_rank([0, 0, 0]), [0.5, 0.5, 0.5])
+        # two lowest tie; the high one is 1.0
+        self.assertEqual(mod.percentile_rank([0, 0, 5]), [0.25, 0.25, 1.0])
+
+
+class CodeStrengthTest(unittest.TestCase):
+    def test_repo(self) -> None:
+        self.assertEqual(mod.code_strength("T", "code at https://github.com/foo/bar"), ("repo", 1.00))
+
+    def test_project_page_beats_plain_url(self) -> None:
+        self.assertEqual(mod.code_strength("T", "https://foo.github.io/x"), ("page", 0.92))
+        self.assertEqual(mod.code_strength("T", "https://example.com/paper.pdf"), ("url", 0.80))
+
+    def test_verbal_promise(self) -> None:
+        self.assertEqual(mod.code_strength("T", "code will be released"), ("verbal", 0.45))
+
+    def test_missing_is_neutral(self) -> None:
+        self.assertEqual(mod.code_strength("T", "a model for X"), ("missing", 0.50))
+
+    def test_comments_participate(self) -> None:
+        # Comments come from the arXiv snapshot; they must reach the classifier.
+        self.assertEqual(mod.code_strength("T", "", "Code: github.com/foo/bar"), ("repo", 1.00))
+
 
 class YearNormalizedRankingTest(unittest.TestCase):
-    def test_young_paper_with_high_velocity_outranks_old_paper_with_more_raw_citations(self) -> None:
+    def test_same_year_high_velocity_wins_cohort(self) -> None:
+        # Two papers in the SAME year: the cohort percentile plus the log term must
+        # rank the higher-velocity one first regardless of raw count ordering.
         papers = [
-            {"arxiv_id": "old", "title": "Old", "abstract": "", "authors": ["x"], "published": "2015-01-01",
-             "citation_count": 3000, "venue": "Computer Vision and Pattern Recognition", "direction": "citations", "connected_seeds": []},
-            {"arxiv_id": "young", "title": "Young", "abstract": "", "authors": ["y"], "published": "2025-01-01",
-             "citation_count": 300, "venue": "Computer Vision and Pattern Recognition", "direction": "citations", "connected_seeds": []},
+            {"arxiv_id": "slow", "title": "Slow", "abstract": "", "authors": ["x"], "published": "2025-01-01",
+             "citation_count": 20, "venue": "", "direction": "citations", "connected_seeds": []},
+            {"arxiv_id": "fast", "title": "Fast", "abstract": "", "authors": ["y"], "published": "2025-06-01",
+             "citation_count": 60, "venue": "", "direction": "citations", "connected_seeds": []},
         ]
-        # same venue, same (unknown) author -> citation dimension decides; velocity favors "young"
-        ranked = ranking().rank_papers(papers, {"citation": 0.4, "venue": 0.25, "author": 0.2, "code": 0.15}, {}, 10)
-        self.assertEqual(ranked[0]["arxiv_id"], "young")
-        # raw count still reported untouched
-        self.assertEqual(ranked[0]["citation_count"], 300)
+        import datetime as dt
+        ranked = ranking(as_of=dt.date(2026, 1, 1)).rank_papers(
+            papers, {"citation": 0.4, "venue": 0.25, "author": 0.2, "code": 0.15}, {}, 10
+        )
+        self.assertEqual(ranked[0]["arxiv_id"], "fast")
+        self.assertEqual(ranked[0]["cohort_pct"], 1.0)
+        self.assertEqual(ranked[1]["cohort_pct"], 0.0)
+
+    def test_cross_year_same_velocity_keeps_log_tiebreak(self) -> None:
+        # Equal velocity across different years: percentiles are each computed within
+        # their own cohort, so both land mid-cohort (0.5 for n=1) and the log term is
+        # what separates them — the higher-velocity paper still wins.
+        papers = [
+            {"arxiv_id": "a", "title": "A", "abstract": "", "authors": [], "published": "2022-01-01",
+             "citation_count": 400, "venue": "", "direction": "citations", "connected_seeds": []},
+            {"arxiv_id": "b", "title": "B", "abstract": "", "authors": [], "published": "2018-01-01",
+             "citation_count": 800, "venue": "", "direction": "citations", "connected_seeds": []},
+        ]
+        import datetime as dt
+        ranked = ranking(as_of=dt.date(2026, 1, 1)).rank_papers(
+            papers, {"citation": 0.4, "venue": 0.25, "author": 0.2, "code": 0.15}, {}, 10
+        )
+        # Both are 100 cit/yr -> identical velocity, so composite ties; raw count breaks it.
+        self.assertEqual(ranked[0]["cohort_pct"], 0.5)
+        self.assertEqual(ranked[1]["cohort_pct"], 0.5)
+
+    def test_unknown_year_has_null_percentile(self) -> None:
+        papers = [
+            {"arxiv_id": "dated", "title": "D", "abstract": "", "authors": [], "published": "2025-01-01",
+             "citation_count": 50, "venue": "", "direction": "citations", "connected_seeds": []},
+            {"arxiv_id": "undated", "title": "U", "abstract": "", "authors": [], "published": "",
+             "citation_count": 10, "venue": "", "direction": "citations", "connected_seeds": []},
+        ]
+        import datetime as dt
+        ranked = ranking(as_of=dt.date(2026, 1, 1)).rank_papers(
+            papers, {"citation": 0.4, "venue": 0.25, "author": 0.2, "code": 0.15}, {}, 10
+        )
+        by_id = {r["arxiv_id"]: r for r in ranked}
+        self.assertIsNone(by_id["undated"]["cohort_pct"])
+
+    def test_log_model_reproduces_pure_log_normalization(self) -> None:
+        # Under --citation-model log the citation sub-score must equal the old
+        # log-normalized velocity (no percentile term).
+        papers = [
+            {"arxiv_id": "a", "title": "A", "abstract": "", "authors": [], "published": "2022-01-01",
+             "citation_count": 400, "venue": "", "direction": "citations", "connected_seeds": []},
+            {"arxiv_id": "b", "title": "B", "abstract": "", "authors": [], "published": "2022-01-01",
+             "citation_count": 100, "venue": "", "direction": "citations", "connected_seeds": []},
+        ]
+        import datetime as dt
+        ranked = ranking(as_of=dt.date(2026, 1, 1)).rank_papers(
+            papers, {"citation": 0.4, "venue": 0.25, "author": 0.2, "code": 0.15}, {}, 10, citation_model="log"
+        )
+        by_id = {r["arxiv_id"]: r for r in ranked}
+        self.assertIsNone(by_id["a"]["cohort_pct"])
+        # 2022-01-01 to 2026-01-01 = 4 years -> a=100/yr, b=25/yr; max=100.
+        self.assertAlmostEqual(by_id["a"]["sub_scores"]["citation"], mod.log_normalize(100.0, 100.0), places=3)
+        self.assertAlmostEqual(
+            by_id["b"]["sub_scores"]["citation"], mod.log_normalize(25.0, 100.0), places=3
+        )
 
 
 class DiscoverNeighborsTest(unittest.TestCase):
@@ -301,10 +424,109 @@ class BatchEnrichmentTest(unittest.TestCase):
             return payload
 
         with mock.patch.object(mod.InfluenceRanking, "fetch_json", side_effect=fake_fetch):
-            out = ranking().batch_enrichment(["1.1"])
+            out, errors = ranking().batch_enrichment(["1.1"])
 
         self.assertIn("1.1", out)
         self.assertEqual(out["1.1"]["authors"][0]["hIndex"], 42)
+        self.assertEqual(errors, [])
+
+    def test_one_chunk_failure_keeps_other_chunks(self) -> None:
+        # Two chunks (>500 ids so batch_enrichment splits); the first always raises
+        # (all its chunk retries fail), the second succeeds. The failure must be
+        # reported, the good chunk kept.
+        def fake_fetch(url, data=None):
+            import json as _json
+            ids = _json.loads(data.decode("utf-8"))["ids"]
+            if ids and ids[0].endswith("id0000"):
+                raise RuntimeError("boom")
+            return [{"externalIds": {"ArXiv": aid.split(":", 1)[1]}, "title": "T", "authors": []} for aid in ids]
+
+        ids = [f"id{i:04d}" for i in range(mod.BATCH_MAX_IDS + 5)]
+        with mock.patch.object(mod.InfluenceRanking, "fetch_json", side_effect=fake_fetch), \
+                mock.patch.object(mod, "INFLUENCE_BATCH_CHUNK_SLEEP_S", 0.0):
+            out, errors = ranking().batch_enrichment(ids)
+
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["phase"], "enrichment-chunk")
+        self.assertEqual(errors[0]["chunk_start"], 0)
+        # The second (surviving) chunk's ids are present.
+        self.assertGreater(len(out), 0)
+        self.assertNotIn(ids[0], out)
+
+    def test_fail_fast_reraises_chunk_error(self) -> None:
+        with mock.patch.object(mod.InfluenceRanking, "fetch_json", side_effect=RuntimeError("boom")), \
+                mock.patch.object(mod, "INFLUENCE_BATCH_CHUNK_SLEEP_S", 0.0):
+            with self.assertRaises(RuntimeError):
+                ranking(fail_fast=True).batch_enrichment(["1.1"])
+
+
+class WholePoolRunTest(unittest.TestCase):
+    def test_no_seed_with_id_file_runs(self) -> None:
+        import json as _json
+        from pathlib import Path as _Path
+        tmp = tempfile.mkdtemp(prefix="whole-pool-")
+        id_file = _Path(tmp) / "ids.txt"
+        id_file.write_text("2501.00001\n2501.00002\n", encoding="utf-8")
+        out_file = _Path(tmp) / "out.json"
+
+        def fake_fetch(url, data=None):
+            if "/paper/batch" in url:
+                ids = _json.loads(data.decode("utf-8"))["ids"]
+                return [
+                    {"externalIds": {"ArXiv": aid.split(":", 1)[1]}, "title": "T", "year": 2025,
+                     "citationCount": 10, "venue": "", "authors": []}
+                    for aid in ids
+                ]
+            # Any seed-meta call would be a bug in whole-pool mode.
+            if "/paper/ARXIV:" in url:
+                raise AssertionError(f"seed-meta should be skipped: {url}")
+            return {}
+
+        worker = ranking(paper_id_file=[str(id_file)], output=str(out_file))
+        with mock.patch.object(mod.InfluenceRanking, "fetch_json", side_effect=fake_fetch):
+            code = worker.run()
+
+        self.assertEqual(code, 0)
+        payload = _json.loads(out_file.read_text(encoding="utf-8"))
+        self.assertEqual(payload["pool_mode"], "whole-pool")
+        self.assertEqual(payload["seeds"], [])
+        self.assertEqual(payload["candidate_count"], 2)
+        # No phantom seed-meta error.
+        self.assertEqual([e for e in payload["errors"] if e.get("phase") == "seed-meta"], [])
+
+
+class SnapshotOverrideTest(unittest.TestCase):
+    def test_v1_date_overrides_publication_date(self) -> None:
+        paper = {"published": "2025", "published_source": "s2-year", "abstract": ""}
+        row = {"v1_date": 1704067200, "abstract": "filled\ntext", "comments": "Code: github.com/foo/bar"}
+        mod.apply_snapshot_override(paper, row)
+        self.assertEqual(paper["published"], "2024-01-01")
+        self.assertEqual(paper["published_source"], "snapshot-v1")
+        self.assertEqual(paper["abstract"], "filled text")
+        self.assertEqual(paper["abstract_source"], "snapshot-fill")
+        self.assertIn("github", paper["comments"])
+
+    def test_existing_abstract_not_clobbered(self) -> None:
+        paper = {"published": "2025-01-01", "abstract": "keep me"}
+        mod.apply_snapshot_override(paper, {"v1_date": 1704067200, "abstract": "other"})
+        self.assertEqual(paper["abstract"], "keep me")
+        self.assertNotIn("abstract_source", paper)
+
+    def test_zero_v1_keeps_original_date(self) -> None:
+        paper = {"published": "2025-01-01", "published_source": "s2-publicationDate"}
+        mod.apply_snapshot_override(paper, {"v1_date": 0})
+        self.assertEqual(paper["published"], "2025-01-01")
+        self.assertEqual(paper["published_source"], "s2-publicationDate")
+
+    def test_ranked_row_carries_both_sources(self) -> None:
+        # AC-4 audits the override *through the scorer*: the fields must survive
+        # score_paper's projection, not just apply_snapshot_override's write.
+        paper = {"arxiv_id": "a", "title": "T", "abstract": "", "authors": [],
+                 "published": "2025", "published_source": "s2-year", "citation_count": 1}
+        mod.apply_snapshot_override(paper, {"v1_date": 1704067200, "abstract": "filled"})
+        ranked = ranking().rank_papers([paper], {"citation": 0.4, "venue": 0.25, "author": 0.2, "code": 0.15}, {}, 1)
+        self.assertEqual(ranked[0]["published_source"], "snapshot-v1")
+        self.assertEqual(ranked[0]["abstract_source"], "snapshot-fill")
 
 
 if __name__ == "__main__":

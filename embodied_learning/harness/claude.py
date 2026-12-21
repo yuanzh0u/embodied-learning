@@ -508,6 +508,16 @@ def complete(
     pipeline driver keeps ONE file for the whole run); the caller then owns
     closing it.
     """
+    # Harness owns CLI discovery (ADR 0005): a bare complete() call resolves
+    # the binary when the caller passes none, and fails loudly before spawning
+    # — never subprocess.run([None, "-p", ...]) TypeError from a missed
+    # resolve. An explicit cli= is used verbatim (callers own their degrade).
+    if cli is None:
+        cli = resolve_cli()
+    if not cli:
+        raise RuntimeError(
+            "claude CLI not found (PATH or FALLBACK_CLI); install claude or pass cli="
+        )
 
     owns_ledger = ledger is None
     if ledger is None and session_ledger_enabled():

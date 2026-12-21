@@ -66,7 +66,13 @@ def project(note: dict[str, Any], audit: dict[str, Any], prefix: str, start_seq:
     if reading.get("status") not in {"evidence-ready", "accepted"}:
         raise ValueError("projection requires reading.status evidence-ready or accepted")
     paper = note["paper"]
-    if str(audit.get("paper_id") or "") != str(paper.get("arxiv_id") or ""):
+    identity = paper.get("identity") or {}
+    # 身份链路去 arXiv 化（specs/001-evidence-apps §4.6）：paper_id 比对
+    # identity.key 优先、arxiv_id 兜底；两者与 audit 的 paper_id 对不上才拒。
+    expected_ids = [x for x in (str(identity.get("key") or ""), str(paper.get("arxiv_id") or "")) if x]
+    if not expected_ids:
+        raise ValueError("paper note has neither identity.key nor arxiv_id")
+    if str(audit.get("paper_id") or "") not in expected_ids:
         raise ValueError("audit paper_id does not match the paper note")
     audit_cards = {str(item.get("card_id")): item for item in audit.get("cards", []) if isinstance(item, dict)}
     extraction = note["extraction"]
@@ -76,6 +82,22 @@ def project(note: dict[str, Any], audit: dict[str, Any], prefix: str, start_seq:
     topic = str(note["review"]["question"])
     prefix = prefix.rstrip("-")
     events: list[dict[str, Any]] = []
+    event_paper: dict[str, Any] = {
+        "arxiv_id": paper.get("arxiv_id", ""),
+        "title": paper["title"],
+        "published": paper.get("published", ""),
+        "url": paper["url"],
+    }
+    if identity:
+        # 可选身份字段（§4.6）：只在新式 note 出现，旧事件字节不动。
+        event_paper["identity"] = {
+            "id_type": str(identity.get("id_type") or ""),
+            "key": str(identity.get("key") or ""),
+            "venue": str(identity.get("venue") or ""),
+            "preprint_id": str(identity.get("preprint_id") or ""),
+        }
+        event_paper["preprint_id"] = str(identity.get("preprint_id") or "")
+        event_paper["doi"] = str(identity.get("doi") or "")
     for card in note["evidence_cards"]:
         card_id = str(card["card_id"])
         # Card-level gate: a needs-review/reject card stays out of the evidence
@@ -88,12 +110,7 @@ def project(note: dict[str, Any], audit: dict[str, Any], prefix: str, start_seq:
             "event_id": f"{prefix}-{start_seq + len(events):04d}",
             "topic_id": str(topic_ids[0]),
             "topic": topic,
-            "paper": {
-                "arxiv_id": paper["arxiv_id"],
-                "title": paper["title"],
-                "published": paper.get("published", ""),
-                "url": paper["url"],
-            },
+            "paper": dict(event_paper),
             "authors": normalize_authors(paper.get("authors", [])),
             "claim": card["claim"],
             "stance": card["stance"],

@@ -7,10 +7,12 @@ the same review.
 """
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -33,6 +35,28 @@ def _options(module, subcommand: str) -> set[str]:
     parser = module._parser_for(subcommand)
     out: set[str] = set()
     for action in parser._actions:
+        out.update(action.option_strings)
+    return out
+
+
+def _inline_parser_options(parse_args_fn, argv: list[str]) -> set[str]:
+    """Capture the parser of a dispatcher that builds argparse inline.
+
+    search/fetch/read/write build the parser inside `*_parse_args`, so there is
+    no `_parser_for` to introspect. Swallow the parse and keep the parser
+    instance it was called on.
+    """
+    captured: list[argparse.ArgumentParser] = []
+
+    def fake_parse_args(self, args=None, namespace=None):
+        captured.append(self)
+        return argparse.Namespace()
+
+    with mock.patch.object(argparse.ArgumentParser, "parse_args", fake_parse_args):
+        parse_args_fn(argv)
+    assert captured, "parse_args was never called — did the builder change shape?"
+    out: set[str] = set()
+    for action in captured[-1]._actions:
         out.update(action.option_strings)
     return out
 
@@ -111,7 +135,13 @@ class WikiFlagTableTest(unittest.TestCase):
 
     def test_md2html(self):
         self.assertEqual(_options(self.mod, "md2html"), {
-            "-h", "--help", "--output", "--title", "--recursive", "--force", "--open",
+            "-h", "--help", "--output", "--title", "--recursive", "--no-recursive",
+            "--force", "--open",
+        })
+
+    def test_md2extract(self):
+        self.assertEqual(_options(self.mod, "md2extract"), {
+            "-h", "--help", "--output", "--force",
         })
 
     def test_kb_search(self):
@@ -169,6 +199,32 @@ class ReaderFlagTableTest(unittest.TestCase):
         opts = _options(self.mod, "quick-read")
         self.assertIn("--arxiv-id", opts)
         self.assertIn("--kb-root", opts)
+
+
+class HubSearchFlagTableTest(unittest.TestCase):
+    """search.py builds parsers inline; capture the one the builder hands to
+    parse_args. `rank-influential-papers` is the subcommand most prone to
+    silent flag drift (scoring knobs keep accreting)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load("search.py")
+
+    def test_rank_influential_papers(self):
+        self.assertEqual(
+            _inline_parser_options(self.mod._rank_influential_papers_parse_args, []),
+            {
+                "-h", "--help",
+                "--seed-id", "--direction", "--top", "--max-per-seed-per-direction",
+                "--weights", "--author-strategy", "--code-source",
+                "--citation-model", "--snapshot-db", "--min-year",
+                "--require-terms", "--require-title-terms", "--must-terms",
+                "--paper-id-file", "--output", "--markdown-output",
+                "--sleep-seconds", "--timeout", "--retries",
+                "--retry-base-seconds", "--retry-max-seconds",
+                "--fail-fast", "--user-agent", "--api-key",
+            },
+        )
 
 
 class HubFetchFlagTableTest(unittest.TestCase):

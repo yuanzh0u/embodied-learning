@@ -145,6 +145,15 @@ TRANSIENT_HTTP_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
 DEFAULT_INTERVALS: dict[str, float] = {
     "arxiv": 3.0,
     "semanticscholar": 1.0,
+    # Identity-resolution traffic (specs/001-evidence-apps): DBLP asks for
+    # <1 req/s politeness; CVF open-access hosting tolerates bursts but we
+    # keep sibling runs from stampeding it.
+    "dblp": 1.0,
+    "cvf": 1.0,
+    # Crossref/OpenAlex are the reliable identity authorities in the field
+    # (DBLP bot-walled, S2 anonymous pool 429s); both tolerate ~1 req/s.
+    "crossref": 1.0,
+    "openalex": 1.0,
     "arxiv2md": 2.0,
     "mymemory": 1.0,
     # Decision-model (System One) traffic: 1200 req/min upstream, so a light
@@ -349,6 +358,30 @@ BATCH_MAX_IDS: int = 500
 PAGE_SIZE: int = 100
 DEFAULT_MAX_QUERIES: int = 50
 
+# ---- influence ranking (rank-influential-papers) ----------------------------
+# Citation sub-score under the default "cohort" model: same-year velocity
+# percentile weighted against pool-relative log velocity. The pure-log model
+# (``--citation-model log``) is the pre-2026 formula, kept for A/B comparison.
+INFLUENCE_CITATION_COHORT_W: float = 0.6
+# Under a year old the division would explode (a first-day citation reads as
+# 365/yr); 0.10yr is the floor on age, not a cap on velocity.
+INFLUENCE_MIN_AGE_YEARS: float = 0.10
+# Link strength tiers for the ``abstract`` code source, strongest first. The
+# tier regexes live in influence.py; only the ordering and scores live here,
+# because tests and the rubric both read these numbers.
+INFLUENCE_CODE_TIERS: tuple[tuple[str, float], ...] = (
+    ("repo", 1.00),
+    ("page", 0.92),
+    ("url", 0.80),
+    ("verbal", 0.45),
+    ("missing", 0.50),
+)
+# One /paper/batch chunk is one network leg; retrying inside it (not per
+# request — http.py already caps that at MAX_RETRIES) keeps a flaky chunk from
+# sinking the whole enrichment pass.
+INFLUENCE_BATCH_CHUNK_RETRIES: int = 3
+INFLUENCE_BATCH_CHUNK_SLEEP_S: float = 5.0
+
 # ---- writing budgets and caps -----------------------------------------------
 
 FORMAL_SOURCE_THRESHOLD: int = 5
@@ -393,3 +426,67 @@ PROGRESS_EVERY: float = 10.0
 DEFAULT_WAIT: float = 120.0
 DEFAULT_STALE: float = 900.0
 DEFAULT_POLL: float = 1.0
+
+# ---- paper identity resolution (specs/001-evidence-apps D1) ------------------
+# Cross-database agreement for a reference → published-version identity + arXiv
+# preprint twin. The three-tuple match thresholds are deliberately strict
+# (宁缺毋滥): below threshold the verdict is `ambiguous`, never a silent pick.
+# Tuned by the threshold grid A/B in specs/001-evidence-apps phase 1.3.
+IDENTITY_TITLE_SIM_THRESHOLD: float = 0.92
+# Evidence-event ↔ identity title match (writing_desk.events_for_identity):
+# looser than the identity threshold — an event's paper title is a second
+# opinion after the ID keys already failed, so a near-miss still counts.
+EVENT_TITLE_SIM_THRESHOLD: float = 0.9
+IDENTITY_AUTHOR_OVERLAP_THRESHOLD: float = 0.6
+IDENTITY_YEAR_TOLERANCE: int = 1
+# Distinct sources (dblp / s2 / arxiv) that must agree before a title-based
+# resolution counts as `resolved`. A literal persistent ID (arXiv id, DOI)
+# confirmed by one authoritative lookup resolves on its own (AC-1 requires
+# 12/12 for the literal-arXiv refs) and the agreement rule only governs
+# identity *inference* from bare bib text.
+IDENTITY_MIN_SOURCES: int = 2
+# Per-source candidate cap fed to the matcher (DBLP h=, S2 limit=).
+IDENTITY_CANDIDATES_PER_SOURCE: int = 5
+IDENTITY_QUERY_TIMEOUT_S: float = 20.0
+
+# ---- citation verification verdicts (specs/001-evidence-apps D3) -------------
+# Three separate vocabularies, never merged: existence verdicts map from
+# identity resolution, fidelity verdicts come only from the two-tier
+# attribution check, and stance/confidence keep their own vocab elsewhere.
+EXISTENCE_VERDICTS: tuple[str, ...] = (
+    "resolved-arxiv",
+    "resolved-doi",
+    "resolved-title",
+    "ambiguous",
+    "unresolved",
+)
+FIDELITY_VERDICTS: tuple[str, ...] = (
+    "supported",
+    "overstated",
+    "contradicted",
+    "not-found",
+    "unverifiable",
+)
+# Program-two (paper_writing_desk) vocabularies — same contract as the two above.
+VALIDITY_STATES: tuple[str, ...] = ("valid", "missing", "unsupported")
+PROSE_LEVELS: tuple[str, ...] = ("ok", "warning", "error")
+# Identity-layer display vocabulary (paper_identity / paper_note); kept apart
+# from the fidelity/stance vocabularies (D3 keeps them apart).
+ID_TYPES: tuple[str, ...] = ("arxiv", "doi", "dblp", "unresolved")
+RESOLUTIONS: tuple[str, ...] = ("resolved", "ambiguous", "unresolved")
+# Fidelity batch quota (citation contexts per paper) and Tier A / Tier B sizes.
+FIDELITY_DEFAULT_LIMIT: int = 10
+FIDELITY_TOPK_PASSAGES: int = 5
+# Deterministic pre-screen visibility gate: how much of a citing sentence's
+# numeric/entity token set must be visible in the cited full text (claim_support
+# reuses the same ratio for quote acceptance).
+FIDELITY_TOKEN_VISIBLE_RATIO: float = 0.34
+FIDELITY_FETCH_TIMEOUT_S: float = 45.0
+# One-shot `claude -p` budget for a single fidelity judgment (program one's
+# Tier B); a judgment is one prompt + one completion, so this is headroom over
+# spawn overhead, not a reading budget.
+FIDELITY_LLM_TIMEOUT_S: float = 900.0
+# One-shot `claude -p` budget for a single evidence↔prose wording-drift verdict
+# (paper_writing_desk AC-5). The prompt is tiny (claim + quote + one sentence),
+# so this is spawn-overhead headroom, not a reading budget.
+PROSE_CONSISTENCY_TIMEOUT_S: float = 300.0

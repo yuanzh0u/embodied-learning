@@ -66,13 +66,14 @@ through `$embodied-ai-paper-reader`. It is **complementary** to `search.py expan
 that script finds de-noised multi-seed sub-topic discoveries; this one scores one root
 paper's neighborhood by influence.
 
-1. Decide direction: `--direction references` (foundations the root builds on), `citations` (what it seeded), or `both` (default). Scope with `--min-year`, and gate recall/precision with `--require-terms` (title+abstract OR), `--require-title-terms` (title-only OR), and `--must-terms` (hard AND — how you require a specific perspective).
+1. Decide direction: `--direction references` (foundations the root builds on), `citations` (what it seeded), or `both` (default). Scope with `--min-year`, and gate recall/precision with `--require-terms` (title+abstract OR), `--require-title-terms` (title-only OR), and `--must-terms` (hard AND — how you require a specific perspective). The citation sub-score defaults to the **cohort** model (0.6·same-year velocity percentile + 0.4·pool log velocity, precise ages from publication dates); `--citation-model log` restores the pre-2026 pure log velocity for A/B. Add `--snapshot-db <sqlite>` to overwrite S2 publication dates with arXiv first-version dates, fill blank abstracts, and read `comments` (which improves the code classifier) — the db is opened read-only, so do not rebuild it during a run. Rank an explicit ID list with no seed by passing `--paper-id-file` alone (whole-pool mode).
 
 ```bash
 python3 skills/embodied-ai-literature-hub/scripts/search.py rank-influential-papers \
   --seed-id 2104.07905 --direction citations --top 10 --min-year 2021 \
   --require-terms "egocentric,exocentric,ego-exo,cross-view,view-invariant,affordance" \
   --must-terms "third-person,third person,exocentric,exo-centric,exo" \
+  --snapshot-db ~/Documents/arxiv/arxiv-metadata-oai-snapshot.sqlite \
   --output work/<run>/influence-ranking-derived.json \
   --markdown-output work/<run>/influence-ranking-derived.md
 ```
@@ -93,7 +94,7 @@ python3 skills/embodied-ai-literature-hub/scripts/search.py rank-influential-pap
 
 3. Read the ranking, then hand the shortlist to `$embodied-ai-paper-reader` for full-text recovery and claim-support audit **before** any of it can be cited as evidence.
 
-Epistemic boundaries: output is **candidate-level discovery**, exactly like keyword/browser/citation channels — a high composite does not make a paper evidence. The **code** signal is the weakest dimension (`abstract` mode is confirm-only; `pwc` mode is best-effort and degrades to neutral). Author h-index is approximate and records *author-level* standing. Read [scoring-rubric.md](references/scoring-rubric.md) before trusting the scores.
+Epistemic boundaries: output is **candidate-level discovery**, exactly like keyword/browser/citation channels — a high composite does not make a paper evidence. The **code** signal is the weakest dimension (`abstract` mode scores link strength in five tiers — repo > project page > other link > verbal promise > none — and degrades to neutral; `pwc` mode is best-effort and degrades to neutral). `cohort_pct` is pool-relative: filters change it. Author h-index is approximate and records *author-level* standing. Read [scoring-rubric.md](references/scoring-rubric.md) before trusting the scores.
 
 ## Candidate triage: problem-relevance ranking
 

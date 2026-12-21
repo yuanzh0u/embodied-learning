@@ -21,8 +21,11 @@ relationships, workflows) lives in `scripts/README.md`. Run any script with `--h
 Optionally, `pip install .` (editable `-e .` also works) registers `extract_arxiv`,
 `serve_research_wiki`, `run_review_pipeline`, `launch_review`, `quick_read_paper`,
 `paper_slide_deck`, `run_slide_deck`, and `markdown2html` (Markdown → self-contained
-HTML via `wiki.py md2html`; single file, multiple files, or directory scan; multi-page
-input becomes one sidebar + hash-routed bundle). The wheel is
+HTML via `wiki.py md2html`; single file, multiple files, or directory scan (recursive
+by default, `--no-recursive` for top level only); multi-page
+input becomes one sidebar + hash-routed bundle with subdirectory-grouped nav; every
+output embeds the raw markdown sources as a JSON data island, restored back into a
+`.md` tree by `wiki.py md2extract`). The wheel is
 **self-contained**: it bundles the three-skill tree (`SKILL.md`/references/agents/scripts, packaged
 as `wiki_scripts.skills`), so an installed environment matches a repo checkout — path resolution
 goes through `embodied_learning/utils/layout.py` (repo checkout vs site-packages), never `parent.parent`

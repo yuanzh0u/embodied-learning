@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import re
 import sys
 import tempfile
@@ -65,9 +66,12 @@ class CollectInputsTest(unittest.TestCase):
         directory = self.root / "dir"
         _write(directory / "z.md", "# Z\n")
         _write(directory / "a.md", "# A\n")
+        _write(directory / "sub" / "y.md", "# Y\n")
         got = collect_inputs([file_b, directory])
-        # 目录内按文件名排序，整体保参数顺序
-        self.assertEqual(got, [file_b, directory / "a.md", directory / "z.md"])
+        # 目录内按文件名排序、深度优先交错收集（sub 排在 z.md 前），整体保参数顺序
+        self.assertEqual(
+            got, [file_b, directory / "a.md", directory / "sub" / "y.md", directory / "z.md"]
+        )
 
     def test_duplicates_keep_first_occurrence(self):
         first = _write(self.root / "a.md", "# A\n")
@@ -80,16 +84,21 @@ class CollectInputsTest(unittest.TestCase):
         visible = _write(directory / "a.md", "# A\n")
         _write(directory / ".hidden.md", "# secret\n")
         _write(directory / ".cache" / "b.md", "# buried\n")
+        _write(directory / "sub" / ".hidden-deep.md", "# secret\n")
         self.assertEqual(collect_inputs([directory]), [visible])
         self.assertEqual(collect_inputs([directory], recursive=True), [visible])
+        self.assertEqual(collect_inputs([directory], recursive=False), [visible])
 
-    def test_recursive_finds_nested_markdown(self):
+    def test_directory_recurses_by_default(self):
         top = _write(self.root / "dir" / "a.md", "# A\n")
         nested = _write(self.root / "dir" / "sub" / "b.md", "# B\n")
-        self.assertEqual(collect_inputs([self.root / "dir"]), [top])
-        self.assertEqual(
-            collect_inputs([self.root / "dir"], recursive=True), [top, nested]
-        )
+        deeper = _write(self.root / "dir" / "sub" / "deep" / "c.md", "# C\n")
+        self.assertEqual(collect_inputs([self.root / "dir"]), [top, nested, deeper])
+
+    def test_no_recursive_limits_to_top_level(self):
+        top = _write(self.root / "dir" / "a.md", "# A\n")
+        _write(self.root / "dir" / "sub" / "b.md", "# B\n")
+        self.assertEqual(collect_inputs([self.root / "dir"], recursive=False), [top])
 
     def test_non_markdown_extension_in_directory_is_skipped(self):
         keep = _write(self.root / "dir" / "a.md", "# A\n")
@@ -360,10 +369,49 @@ class BuildPagesTest(unittest.TestCase):
         for _, anchor, _ in page.toc:
             self.assertIn(f'id="{anchor}"', page.html)
 
+    def test_rel_path_is_posix_relative_to_common_base(self):
+        top = _write(self.root / "docs" / "a.md", "# A\n")
+        nested = _write(self.root / "docs" / "sub" / "b.md", "# B\n")
+        pages = build_pages([top, nested])
+        self.assertEqual(pages[0].rel_path, "a.md")
+        self.assertEqual(pages[1].rel_path, "sub/b.md")
+
+    def test_single_page_rel_path_is_bare_name(self):
+        path = _write(self.root / "docs" / "solo.md", "# S\n")
+        (page,) = build_pages([path])
+        self.assertEqual(page.rel_path, "solo.md")
+
+    def test_source_round_trips_read_page_including_frontmatter(self):
+        raw = b"\xef\xbb\xbf" + "---\r\ntitle: 卡片标题\r\n---\r\n# 正文\r\n\r\nbody\r\n".encode(
+            "utf-8"
+        )
+        path = self.root / "card.md"
+        path.write_bytes(raw)
+        (page,) = build_pages([path])
+        self.assertEqual(page.source, read_page(path))
+        self.assertTrue(page.source.startswith("---\ntitle: 卡片标题\n---\n"))
+        self.assertIn("body", page.source)
+
 
 class RenderDocumentTest(unittest.TestCase):
-    def _page(self, slug: str, title: str, body: str = "<p>x</p>", toc=()) -> Page:
-        return Page(path=Path(f"{slug}.md"), title=title, slug=slug, html=body, toc=toc)
+    def _page(
+        self,
+        slug: str,
+        title: str,
+        body: str = "<p>x</p>",
+        toc=(),
+        rel_path: str | None = None,
+        source: str | None = None,
+    ) -> Page:
+        return Page(
+            path=Path(f"{slug}.md"),
+            title=title,
+            slug=slug,
+            html=body,
+            toc=toc,
+            rel_path=f"{slug}.md" if rel_path is None else rel_path,
+            source=f"# {title}\n" if source is None else source,
+        )
 
     def test_bundle_drawer_is_hidden_by_default(self):
         pages = [self._page("a", "A"), self._page("b", "B")]
@@ -405,6 +453,8 @@ class RenderDocumentTest(unittest.TestCase):
         self.assertNotIn('id="md2html-nav-toggle"', out)
         self.assertNotIn("<script>", out)
         self.assertEqual(re.findall(r"<article[^>]* hidden>", out), [])
+        # 路由脚本缺席不等于数据岛缺席——单文件也内嵌源文供 md2extract 还原
+        self.assertIn('id="md2html-sources"', out)
 
     def test_single_page_with_sections_gets_outline_drawer(self):
         page = self._page("a", "A", toc=((2, "sec", "章节"),))
@@ -423,6 +473,70 @@ class RenderDocumentTest(unittest.TestCase):
     def test_render_document_is_idempotent(self):
         pages = [self._page("a", "A"), self._page("b", "B")]
         self.assertEqual(render_document(pages, "T"), render_document(pages, "T"))
+
+    def test_sources_island_is_embedded_before_body_close(self):
+        pages = [
+            self._page("a", "A", source="# A 源文\n"),
+            self._page("b", "B", rel_path="sub/b.md", source="---\ntitle: B\n---\n# B\n"),
+        ]
+        out = render_document(pages, "合集")
+        island = re.search(
+            r'<script type="application/json" id="md2html-sources">(.*?)</script>',
+            out,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(island)
+        self.assertLess(out.index("</main>"), island.start())
+        self.assertLess(island.end(), out.index("</body>"))
+        payload = json.loads(island.group(1))
+        self.assertEqual(payload, {"a.md": "# A 源文\n", "sub/b.md": "---\ntitle: B\n---\n# B\n"})
+
+    def test_sources_island_escapes_script_close_and_comment(self):
+        hostile = "# T\n\n```\n</script><script>alert(1)</script>\n<!-- 拆岛 -->\n```\n"
+        out = render_document([self._page("a", "A", source=hostile)], "合集")
+        island = re.search(
+            r'<script type="application/json" id="md2html-sources">(.*?)</script>',
+            out,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(island)  # 岛未被源文里的 </script> 截断
+        payload = json.loads(island.group(1))
+        self.assertEqual(payload, {"a.md": hostile})  # 无损还原
+        self.assertNotIn("</script>", island.group(1))
+        self.assertNotIn("<!--", island.group(1))
+
+    def test_sources_island_absent_without_sources(self):
+        out = render_document([self._page("a", "A", source="")], "单页")
+        self.assertNotIn('id="md2html-sources"', out)
+
+    def test_nav_groups_by_directory(self):
+        pages = [
+            self._page("readme", "README", rel_path="README.md"),
+            self._page("x", "X", rel_path="a/x.md"),
+            self._page("y", "Y", rel_path="a/y.md"),
+            self._page("z", "Z", rel_path="b/deep/z.md"),
+        ]
+        out = render_document(pages, "合集")
+        nav = re.search(r'<nav class="md2html-nav".*?</nav>', out, re.DOTALL).group(0)
+        labels = re.findall(r'<p class="md2html-nav-dir" data-depth="(\d+)">([^<]*)</p>', nav)
+        self.assertEqual(labels, [("0", "根目录"), ("1", "a"), ("2", "b/deep")])
+        # 组内保持收集顺序；跨组链接与 data-page 路由属性不受分组影响
+        order = re.findall(r'data-page="([^"]+)"', nav)
+        self.assertEqual(order, ["readme", "x", "y", "z"])
+        self.assertLess(nav.index(">X</a>"), nav.index(">Y</a>"))
+
+    def test_nav_root_label_appears_only_for_root_pages(self):
+        pages = [self._page("x", "X", rel_path="a/x.md"), self._page("y", "Y", rel_path="a/y.md")]
+        out = render_document(pages, "合集")
+        nav = re.search(r'<nav class="md2html-nav".*?</nav>', out, re.DOTALL).group(0)
+        self.assertNotIn("根目录", nav)
+        self.assertIn('data-depth="1">a</p>', nav)
+
+    def test_placeholder_text_in_body_is_not_substituted(self):
+        hostile = "<p>__STYLE__ __NAV__ __ARTICLES__ __SOURCES__ __SCRIPT__ __TITLE__</p>"
+        out = render_document([self._page("a", "A", body=hostile)], "标题")
+        self.assertIn(hostile, out)  # 字面量原样保留，未被当模板二次填充
+        self.assertEqual(out.count("<style>"), 1)  # 样式只出现一次
 
 
 class EndToEndTest(unittest.TestCase):
@@ -470,26 +584,61 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn(">A-1</a>", html_text)
         self.assertIn(">B-1</a>", html_text)
 
-    def test_recursive_flag(self):
+    def test_directory_recurses_by_default_and_no_recursive_limits(self):
         directory = self.root / "docs"
         _write(directory / "a.md", "# A\n")
         _write(directory / "sub" / "b.md", "# B\n")
+        code, _, _ = self._run([str(directory), "--output", str(self.root / "deep.html")])
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            len(re.findall(r'<article class="md2html-page"', (self.root / "deep.html").read_text(encoding="utf-8"))),
+            2,
+        )
         code, _, _ = self._run(
-            [str(directory), "--output", str(self.root / "flat.html")]
+            [str(directory), "--no-recursive", "--output", str(self.root / "flat.html")]
         )
         self.assertEqual(code, 0)
         self.assertEqual(
             len(re.findall(r'<article class="md2html-page"', (self.root / "flat.html").read_text(encoding="utf-8"))),
             1,
         )
-        code, _, _ = self._run(
-            [str(directory), "--recursive", "--output", str(self.root / "deep.html")]
+
+    def test_nested_tree_nav_groups_and_island_round_trip(self):
+        directory = self.root / "docs"
+        plain = _write(directory / "README.md", "# README\n\n正文\n")
+        crlf = directory / "sub" / "crlf.md"
+        crlf.parent.mkdir(parents=True)
+        crlf.write_bytes(
+            b"\xef\xbb\xbf" + "---\r\ntitle: CRLF 卡\r\n---\r\n# CRLF\r\n".encode("utf-8")
         )
+        _write(directory / "sub" / "deep" / "x.markdown", "# Deep\n\n```html\n</script><!-- 拆 -->\n```\n")
+        code, _, _ = self._run([str(directory), "--output", str(self.root / "bundle.html")])
         self.assertEqual(code, 0)
-        self.assertEqual(
-            len(re.findall(r'<article class="md2html-page"', (self.root / "deep.html").read_text(encoding="utf-8"))),
-            2,
-        )
+        html_text = (self.root / "bundle.html").read_text(encoding="utf-8")
+        self.assertIn('data-depth="1">sub</p>', html_text)
+        self.assertIn('data-depth="2">sub/deep</p>', html_text)
+        self.assertIn('id="md2html-sources"', html_text)
+
+        # 往返：md2extract 后逐文件与 read_page 归一文本一致
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = invoke(
+                "wiki.py",
+                "md2extract",
+                [
+                    str(self.root / "bundle.html"),
+                    "--output",
+                    str(self.root / "restored"),
+                ],
+            )
+        self.assertEqual(code, 0)
+        self.assertIn("extracted 3 markdown file(s)", stdout.getvalue())
+        restored = self.root / "restored"
+        for original in (plain, crlf, directory / "sub" / "deep" / "x.markdown"):
+            rel = original.relative_to(directory)
+            self.assertEqual(
+                (restored / rel).read_text(encoding="utf-8"), read_page(original), rel
+            )
 
     def test_empty_directory_and_missing_input_exit_1(self):
         empty = self.root / "empty"

@@ -204,15 +204,34 @@ def read_run_manifest(directory: Path) -> dict | None:
     return manifest if isinstance(manifest, dict) else None
 
 
-# Wiki-publishable subset of check_run_bundle.STYLE_TO_FILE (survey/review-packet
-# is a briefing, not a reader article); version keys come from the deliverable
-# filename via VERSION_FILES, so the mapping lives in one place.
+# Wiki-publishable articles map to version keys via FILE_TO_VERSION: the three
+# prose faces plus review-packet.md, which is a briefing inside full bundles but
+# the declared deliverable of a style=survey run (keyan "研究综述").
 _FILENAME_TO_VERSION_KEY = {filename: key for key, (_, filename) in VERSION_FILES.items()}
 _STYLE_VERSION_KEYS = {
     style: _FILENAME_TO_VERSION_KEY[filename]
     for style, filename in STYLE_TO_FILE.items()
     if filename in _FILENAME_TO_VERSION_KEY
 }
+
+
+def _publishable_deliverables(directory: Path, declared_style: str) -> dict[str, tuple[str, str]]:
+    """version key -> (label, filename) for the reader-facing articles of one run.
+
+    Standard faces win their key; a declared reduced-scope deliverable that maps
+    to a version key (survey's review-packet.md -> keyan "研究综述") fills its
+    key when the standard file is absent. The declaration is a required minimum,
+    not a cap, so extra on-disk faces still publish under their own keys."""
+    deliverables = {
+        key: (label, filename)
+        for key, (label, filename) in VERSION_FILES.items()
+        if (directory / filename).is_file()
+    }
+    style_filename = STYLE_TO_FILE.get(declared_style, "")
+    entry = FILE_TO_VERSION.get(style_filename)
+    if entry and entry[0] not in deliverables and style_filename and (directory / style_filename).is_file():
+        deliverables[entry[0]] = (entry[1], style_filename)
+    return deliverables
 
 
 def topic_identity(directory: Path) -> str:
@@ -268,10 +287,12 @@ def discover_topics(source: Path) -> tuple[list[Candidate], dict[str, int]]:
             if catalog_mode:
                 raise RuntimeError(f"目录指定的 run 缺少声明成稿：{directory}")
             continue
-        # Wiki topics are reader-facing articles only (keyan/zhihu/xiaohongshu).
-        # Runs whose deliverables are briefing-only (survey / slide-deck) or that
-        # ship none of the three are not publishable — skip them silently.
-        if not any(filename in _FILENAME_TO_VERSION_KEY for filename in article_files):
+        # Wiki topics are reader-facing articles: the three prose faces plus a
+        # declared reduced-scope deliverable that maps to a version key
+        # (survey's review-packet.md). Bare briefings (a packet inside a full
+        # triplet bundle) and non-article deliverables (slide-deck HTML) do not
+        # publish — skip such runs silently.
+        if not any(filename in FILE_TO_VERSION for filename in article_files):
             continue
         reader_match = _READER_SUFFIX.search(directory.name)
         complete.append(
@@ -601,20 +622,25 @@ def build_topic(
     manifest = read_run_manifest(candidate.directory) or {}
     declared_style = str(manifest.get("style") or "")
 
-    def version_file(key: str) -> Path:
-        return candidate.directory / VERSION_FILES[key][1]
-
-    if declared_style in _STYLE_VERSION_KEYS:
+    publish_files = _publishable_deliverables(candidate.directory, declared_style)
+    style_filename = STYLE_TO_FILE.get(declared_style, "")
+    style_entry = FILE_TO_VERSION.get(style_filename)
+    if declared_style in _STYLE_VERSION_KEYS and _STYLE_VERSION_KEYS[declared_style] in publish_files:
         primary = _STYLE_VERSION_KEYS[declared_style]
+    elif style_entry and style_entry[0] in publish_files:
+        primary = style_entry[0]
+    else:
+        primary = None
+    if primary is not None:
         version_keys = [primary] + [
-            key for key in VERSION_FILES if key != primary and version_file(key).is_file()
+            key for key in VERSION_FILES if key != primary and key in publish_files
         ]
     else:
-        version_keys = [key for key in VERSION_FILES if version_file(key).is_file()]
+        version_keys = [key for key in VERSION_FILES if key in publish_files]
     if not version_keys:
         raise RuntimeError(f"run 没有任何可发布成稿：{candidate.directory.name}")
     markdown_by_version = {
-        key: _read_text(candidate.directory / VERSION_FILES[key][1])
+        key: _read_text(candidate.directory / publish_files[key][1])
         for key in version_keys
     }
     # The declared (primary) style is the reader-facing default; a bare
@@ -635,7 +661,7 @@ def build_topic(
     search_versions: dict[str, object] = {}
 
     for key in version_keys:
-        label, filename = VERSION_FILES[key]
+        label, filename = publish_files[key]
         markdown = markdown_by_version[key]
         rendered, toc = markdown_to_html(markdown)
         if key == "keyan":
@@ -686,7 +712,7 @@ def build_topic(
             if style == "keyan":
                 rendered = link_citation_superscripts(rendered, _reference_map(markdown))
             plain = markdown_to_plain(markdown)
-            base_label = VERSION_FILES[style][0] if style in VERSION_FILES else style
+            base_label = publish_files[style][0] if style in publish_files else (VERSION_FILES[style][0] if style in VERSION_FILES else style)
             meta = revision_meta.get(key) or {}
             versions[key] = {
                 "label": f"v{number}",
@@ -725,22 +751,24 @@ def build_topic(
     for round_index, old in enumerate(candidate.superseded_runs, start=1):
         old_manifest = read_run_manifest(old.directory) or {}
         old_declared = str(old_manifest.get("style") or "")
-        if old_declared in _STYLE_VERSION_KEYS:
+        old_publish = _publishable_deliverables(old.directory, old_declared)
+        old_entry = FILE_TO_VERSION.get(STYLE_TO_FILE.get(old_declared, ""))
+        if old_declared in _STYLE_VERSION_KEYS and _STYLE_VERSION_KEYS[old_declared] in old_publish:
             old_styles = [_STYLE_VERSION_KEYS[old_declared]]
+        elif old_entry and old_entry[0] in old_publish:
+            old_styles = [old_entry[0]]
         else:
-            old_styles = [
-                key for key in VERSION_FILES if (old.directory / VERSION_FILES[key][1]).is_file()
-            ]
+            old_styles = [key for key in VERSION_FILES if key in old_publish]
         for style in old_styles:
             key = f"{style}-r{round_index}"
             if key in versions:
                 continue
-            markdown = _read_text(old.directory / VERSION_FILES[style][1])
+            markdown = _read_text(old.directory / old_publish[style][1])
             rendered, toc = markdown_to_html(markdown)
             if style == "keyan":
                 rendered = link_citation_superscripts(rendered, _reference_map(markdown))
             plain = markdown_to_plain(markdown)
-            base_label = VERSION_FILES[style][0]
+            base_label = old_publish[style][0]
             versions[key] = {
                 "label": f"v{round_index}",
                 "style_label": base_label,
@@ -749,7 +777,7 @@ def build_topic(
                 "markdown": markdown,
                 "toc": toc,
                 "characters": len(plain),
-                "source_file": VERSION_FILES[style][1],
+                "source_file": old_publish[style][1],
                 "revision": round_index,
                 "based_on": style,
                 "cross_run": True,

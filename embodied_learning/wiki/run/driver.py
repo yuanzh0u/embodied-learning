@@ -56,11 +56,13 @@ from embodied_learning.harness.prompt import (
     read_skeleton_output,
 )
 from embodied_learning.knowledge.evidence import consolidate_evidence
+from embodied_learning.knowledge.pool import dir_name_for
 from embodied_learning.knowledge.funnel import (
     FUNNEL_FILENAME,
     build_funnel,
     write_funnel,
 )
+from embodied_learning.utils.arxiv_id import normalize_arxiv_id
 from embodied_learning.utils.layout import default_kb_root, find_roots, kb_cache_dir
 from embodied_learning.utils.translate import translate as translate_text
 from embodied_learning.search.abstract_evidence import (
@@ -70,6 +72,7 @@ from embodied_learning.search.abstract_evidence import (
     read_events,
     write_abstract_tier,
 )
+from embodied_learning.search.seed_anchor import resolve_seed_papers
 
 _REPO_ROOT, SKILLS_ROOT, SCRIPTS_ROOT = find_roots()
 HUB_SCRIPTS = SKILLS_ROOT / "embodied-ai-literature-hub" / "scripts"
@@ -549,6 +552,67 @@ def build_screening_updates(screening_path: Path, extraction_summary_path: Path)
     return updates
 
 
+def force_seeds_into_screening(
+    run_dir: Path,
+    screening_output: Path,
+    screening_ids: Path,
+    seed_output: Path,
+    screened_ids: list[str],
+) -> list[str]:
+    """Append resolved seeds the selector left out of the screening queue.
+
+    ``deep_read_order`` already forces seeds to the front of the deep-read
+    queue, but extraction only covers ``screening-ids.txt`` — a seed outside
+    the selection would be "read" without full text and fail. Seeds are the
+    user's anchors of the topic, so they belong in the queue regardless of the
+    selector's relevance verdict; the appended rows keep the selector's
+    markdown table untouched and are annotated in screening.json.
+
+    Mutates ``screened_ids`` in place and returns the newly added IDs."""
+    from embodied_learning.atomicio import atomic_write_text
+
+    if not seed_output.is_file() or not screening_ids.is_file():
+        return []
+    try:
+        seeds = [
+            paper for paper in json.loads(seed_output.read_text(encoding="utf-8")).get("papers") or []
+            if isinstance(paper, dict) and str(paper.get("arxiv_id") or "").strip()
+        ]
+        screening = json.loads(screening_output.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    queued = set(screened_ids)
+    added: list[dict] = []
+    for paper in seeds:
+        arxiv_id = str(paper["arxiv_id"]).strip()
+        if arxiv_id in queued:
+            continue
+        queued.add(arxiv_id)
+        screened_ids.append(arxiv_id)
+        added.append({
+            "arxiv_id": arxiv_id,
+            "title": paper.get("title") or "",
+            "status": "full-text-queued",
+            "selection_detail": "seed-anchor（用户指定种子，选文未命中时强制入队）",
+            "selection_reason": "user seed",
+        })
+    if not added:
+        return []
+    screening_rows = screening.get("candidates")
+    if isinstance(screening_rows, list):
+        screening_rows.extend(added)
+    atomic_write_text(
+        screening_output,
+        json.dumps(screening, ensure_ascii=False, indent=2) + "\n",
+    )
+    atomic_write_text(screening_ids, "".join(f"{paper_id}\n" for paper_id in screened_ids))
+    log(
+        f"[DRIVER] 种子强制入队 {len(added)} 篇（选文未命中但种子必读）："
+        + ", ".join(item["arxiv_id"] for item in added)
+    )
+    return [item["arxiv_id"] for item in added]
+
+
 def refresh_coverage_inplace(run_dir: Path, coverage_output: Path) -> None:
     """Recompute coverage-report.json in-process (no subprocess).
 
@@ -633,12 +697,12 @@ def known_works_queries(papers: list[dict], *, seeds: list[str] | None = None, l
 
     by_id = {}
     for paper in papers:
-        arxiv_id = str(paper.get("arxiv_id") or "").split("v")[0]
+        arxiv_id = normalize_arxiv_id(paper.get("arxiv_id") or "")
         if arxiv_id:
             by_id[arxiv_id] = paper
     ordered: list[dict] = []
     for seed in seeds or []:
-        paper = by_id.get(str(seed).split("v")[0])
+        paper = by_id.get(normalize_arxiv_id(seed))
         if paper and paper not in ordered:
             ordered.append(paper)
     for paper in papers:
@@ -1004,6 +1068,13 @@ def project_evidence(kb_root: Path, run_dir: Path, run_json_path: Path, summary_
             # Nothing projectable: structural audit failure (validation /
             # extraction) or every card rejected. The funnel already reports
             # these as audit-reject / deep-read-failed — do not double-count.
+            # But a pass/needs-review audit with zero passing cards is a
+            # contradiction: the funnel counts the paper done while the
+            # evidence set stays empty — surface it (2026-11-03 MatrixCity).
+            if audit.get("status") in {"pass", "needs-review"}:
+                reason = "审计可用但零张 pass 卡，未投影任何事件"
+                log(f"[DRIVER-WARN] project {note_path.stem}: {reason}")
+                projection_blocked.append({"paper_id": note_path.stem, "reason": reason})
             continue
         result = run_command([
             sys.executable, str(PROJECT_SCRIPT), "project-evidence-events",
@@ -1215,15 +1286,26 @@ def review_packet_stage(run_dir: Path, args, summary_extra: dict) -> None:
 
 
 def _audited_note(note_path: Path, audit_path: Path | None = None) -> bool:
-    """A note counts as done only when its audit actually passed — reject/failed
-    stubs (empty note + status: reject audit) must stay retryable."""
+    """A note counts as done only when its audit passed AND carries at least
+    one projectable card — reject/failed stubs (empty note + status: reject
+    audit) must stay retryable, and so must zero-card passes (audit pass,
+    cards []): they project zero events yet were reused forever, silently
+    dropping the paper from the evidence set (2026-11-03 MatrixCity)."""
     audit_path = audit_path or note_path.with_name(note_path.stem + ".audit.json")
     if not note_path.is_file() or not audit_path.is_file():
         return False
     try:
-        return json.loads(audit_path.read_text(encoding="utf-8")).get("status") in {"pass", "needs-review"}
+        audit = json.loads(audit_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
+    if audit.get("status") not in {"pass", "needs-review"}:
+        return False
+    # Same gate the projector uses: only a passing card emits an event, so a
+    # paper with zero passing cards is not projectable and not reusable.
+    return any(
+        isinstance(item, dict) and item.get("status") == "pass"
+        for item in audit.get("cards") or []
+    )
 
 
 def projection_units(passed: int, needs_review: int) -> int:
@@ -1588,7 +1670,8 @@ def run_skeleton_agent(
     for attempt in range(1, total + 1):
         try:
             result = complete(
-                build_skeleton_prompt(paper_id, pool_root), timeout_s=timeout_s, cli=cli,
+                build_skeleton_prompt(paper_id, pool_root, pool_dir_name=dir_name_for(paper_id)),
+                timeout_s=timeout_s, cli=cli,
                 cwd=DRIVER_CWD, label=f"skeleton:{paper_id}", ledger=ledger,
             )
         except subprocess.TimeoutExpired:
@@ -2321,6 +2404,58 @@ def _main_locked(
         summary_extra["citation_expansion"] = citation_detail
         mark("citation", begun)
 
+        # ---- seed anchor (seed IDs -> registry, independent of query match) --
+        # Seeds used to enter the registry only if keyword retrieval or the
+        # known-works round happened to return them: the `seeds` strategy skips
+        # keyword retrieval, citation expansion excludes the seed itself, and a
+        # just-published seed ranks below the per-query cut. Look each seed up
+        # directly in the snapshot so the user's own anchors are always
+        # candidates (and thus screenable/extractable). Best-effort: an
+        # unreadable snapshot or an ID newer than the snapshot degrades to the
+        # old behaviour with a visible log line.
+        begun = time.monotonic()
+        seed_output = run_dir / "search-seeds.json"
+        seed_anchor_detail = "skipped (no seeds)"
+        if seed_ids:
+            seed_papers, seed_unresolved, seed_notes = resolve_seed_papers(
+                seed_ids, args.arxiv_snapshot)
+            for note in seed_notes:
+                log(f"[DRIVER-WARN] 种子锚定：{note}")
+            if seed_papers:
+                seed_batch = {
+                    "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                    "batch": "seed-anchor",
+                    "api": "snapshot-direct-lookup",
+                    "start_date": start_date,
+                    "end_date": end_date,
+                    "sort_by": "relevance",
+                    "sort_order": "descending",
+                    "queries": [
+                        {"label": "seed-anchor", "query": f'id:"{paper["arxiv_id"]}"',
+                         "result_count": 1}
+                        for paper in seed_papers
+                    ],
+                    "paper_count": len(seed_papers),
+                    "papers": seed_papers,
+                }
+                seed_output.write_text(
+                    json.dumps(seed_batch, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                seed_anchor_detail = (
+                    f"{len(seed_papers)}/{len(seed_ids)} 个种子直接进 registry"
+                    f"（{'、'.join(paper['arxiv_id'] for paper in seed_papers)}）"
+                    + (f"（未在快照命中：{', '.join(seed_unresolved)}）" if seed_unresolved else "")
+                )
+            else:
+                seed_anchor_detail = (
+                    "快照未命中任何种子（多为快照晚于种子的新论文）"
+                    if args.arxiv_snapshot else "no local snapshot (offline anchor unavailable)"
+                )
+            log(stage_line("seed-anchor", seed_anchor_detail))
+        summary_extra["seed_anchor"] = seed_anchor_detail
+        mark("seed-anchor", begun)
+
         # ---- recall tail rounds (saturation measurement) ----------------
         # Discovery rounds (plan/citation) can never show diminishing returns
         # — each is 100% new by construction. The saturation judge needs a
@@ -2413,6 +2548,10 @@ def _main_locked(
                 sys.executable, str(HUB_SCRIPTS / "search.py"), "build-candidate-registry",
                 "--output", str(registry_output),
             ]
+            if seed_output.is_file():
+                # First discovery batch: seeds are the user's own anchors, so
+                # they keep registry (and therefore selection-chunk) priority.
+                command += ["--search-result", str(seed_output)]
             if not skip_arxiv and arxiv_output.is_file():
                 command += ["--search-result", str(arxiv_output)]
             if s2_output.is_file() and s2_process is not None and s2_process.returncode == 0:
@@ -2433,7 +2572,7 @@ def _main_locked(
                 )
                 command += ["--screening-file", str(screening_updates_path)]
             return command
-        registry_inputs = [p for p in (arxiv_output, citation_output, *recall_outputs) if p]
+        registry_inputs = [p for p in (seed_output, arxiv_output, citation_output, *recall_outputs) if p]
         run_stage(
             "registry", [registry_output],
             args.force or inputs_newer_than(registry_output, registry_inputs),
@@ -2451,6 +2590,8 @@ def _main_locked(
             f"Semantic Scholar：{s2_detail or '未启用'}",
             f"引文扩展：{citation_detail}",
         ]
+        if seed_ids:
+            retrieval_lines.append(f"种子锚定：{seed_anchor_detail}")
         if not skip_arxiv and arxiv_output.is_file():
             # Surface the sort contract, the cap, and the year spread in the
             # phase brief: "为什么全是 2026" must be answerable from the
@@ -2570,6 +2711,13 @@ def _main_locked(
             for line in screening_ids.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
+        # A resolved seed the selector did not queue would still be forced to
+        # the front of the deep-read order — and then fail for lack of full
+        # text, because extraction only covers screening-ids.txt. The seed is
+        # the user's own framing of the topic, so include it and say so.
+        seed_forced = force_seeds_into_screening(
+            run_dir, screening_output, screening_ids, seed_output, screened_ids)
+        summary_extra["seed_forced_screened"] = seed_forced
         summary_extra["screened_count"] = len(screened_ids)
         log(f"[DRIVER] 精读候选 {len(screened_ids)} 篇（screening.md 已写入运行目录）")
         # Selection brief: the deep-read queue with per-paper reasons — the

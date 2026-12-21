@@ -207,6 +207,85 @@ class CardVisualsTest(unittest.TestCase):
         )
 
 
+class IdentityDeArxivTest(unittest.TestCase):
+    """AC-7 身份链路去 arXiv 化：paper.identity 或 arxiv_id 二选一，互认拦断裂，
+    事件 paper 加可选身份字段，旧事件字节不动（specs/001-evidence-apps §4.6）。"""
+
+    def test_identity_only_note_validates_and_projects(self) -> None:
+        note = valid_note()
+        del note["paper"]["arxiv_id"]
+        note["paper"]["identity"] = {
+            "id_type": "doi",
+            "key": "10.1109/CVPR52688.2022.00539",
+            "venue": "CVPR 2022",
+            "preprint_id": "2111.12077",
+        }
+        errors, _ = validator.validate_note(note)
+        self.assertEqual([], errors)
+        audit = audit_support.audit(note, extraction())
+        self.assertEqual("10.1109/CVPR52688.2022.00539", audit["paper_id"])
+        events = projector.project(note, audit, "EA-DATA-2026", 1)
+        paper = events[0]["paper"]
+        self.assertEqual("10.1109/CVPR52688.2022.00539", paper["identity"]["key"])
+        self.assertEqual("2111.12077", paper["preprint_id"])
+
+    def test_old_note_event_shape_unchanged(self) -> None:
+        note = valid_note()
+        audit = audit_support.audit(note, extraction())
+        events = projector.project(note, audit, "EA-DATA-2026", 1)
+        self.assertEqual(
+            {"arxiv_id", "title", "published", "url"}, set(events[0]["paper"])
+        )
+
+    def test_identity_arxiv_agreement_passes(self) -> None:
+        note = valid_note()
+        note["paper"]["identity"] = {
+            "id_type": "dblp",
+            "key": "conf/nips/FanW24",
+            "venue": "NeurIPS 2024",
+            "preprint_id": "2402.10329",
+        }
+        errors, _ = validator.validate_note(note)
+        self.assertEqual([], errors)
+
+    def test_identity_arxiv_mismatch_is_error(self) -> None:
+        note = valid_note()
+        note["paper"]["identity"] = {
+            "id_type": "doi",
+            "key": "10.1109/CVPR52688.2022.00539",
+            "venue": "CVPR 2022",
+            "preprint_id": "2111.12077",
+        }
+        errors, _ = validator.validate_note(note)
+        self.assertTrue(any("does not agree" in e for e in errors))
+
+    def test_identity_without_key_is_error(self) -> None:
+        note = valid_note()
+        note["paper"]["identity"] = {"id_type": "doi", "key": "", "venue": "", "preprint_id": ""}
+        errors, _ = validator.validate_note(note)
+        self.assertTrue(any("paper.identity.key" in e for e in errors))
+
+    def test_neither_identity_nor_arxiv_is_error(self) -> None:
+        note = valid_note()
+        del note["paper"]["arxiv_id"]
+        errors, _ = validator.validate_note(note)
+        self.assertTrue(any("paper.arxiv_id or paper.identity" in e for e in errors))
+
+    def test_projection_rejects_audit_paper_id_mismatch(self) -> None:
+        note = valid_note()
+        del note["paper"]["arxiv_id"]
+        note["paper"]["identity"] = {
+            "id_type": "doi",
+            "key": "10.1109/CVPR52688.2022.00539",
+            "venue": "CVPR 2022",
+            "preprint_id": "",
+        }
+        audit = audit_support.audit(note, extraction())
+        audit["paper_id"] = "10.1109/SOMETHING.ELSE"
+        with self.assertRaises(ValueError):
+            projector.project(note, audit, "EA-DATA-2026", 1)
+
+
 class PaperReaderTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()

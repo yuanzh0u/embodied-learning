@@ -395,6 +395,57 @@ class BuildResearchWikiTest(unittest.TestCase):
         manifest_item = manifest["topics"][0]
         self.assertEqual(manifest_item["default_version"], "keyan")
 
+    def test_survey_style_run_publishes_packet_as_keyan(self) -> None:
+        """style=survey runs publish review-packet.md as the keyan face
+        ("研究综述") — the packet is that scope's declared deliverable."""
+        evidence = self.root / "evidence"
+        run = evidence / "literature-review-测试综述-20261103"
+        run.mkdir(parents=True)
+        (run / "run.json").write_text(
+            json.dumps(
+                {
+                    "topic": "测试综述话题",
+                    "status": "settled",
+                    "style": "survey",
+                    "scope_note": "单一综述交付",
+                    "files": {"outputs": ["review-packet.md", "evidence-appendix.md"]},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (run / "review-packet.md").write_text(
+            "# 测试综述\n\n## 结论\n\n综述包正文，长度足够作为发布内容。\n",
+            encoding="utf-8",
+        )
+        (run / "evidence-appendix.md").write_text("# 证据附录\n", encoding="utf-8")
+
+        selected, _stats = wiki.discover_topics(evidence)
+        self.assertEqual(len(selected), 1)
+
+        manifest = wiki.build_snapshot(evidence, self.output)
+        topic = json.loads(
+            (self.output / "topics" / f"{manifest['topics'][0]['id']}.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(list(topic["versions"]), ["keyan"])
+        self.assertEqual(topic["available_versions"], ["keyan"])
+        self.assertEqual(topic["versions"]["keyan"]["style_label"], "研究综述")
+        self.assertEqual(topic["versions"]["keyan"]["source_file"], "review-packet.md")
+
+    def test_triplet_bundle_does_not_publish_packet_briefing(self) -> None:
+        """A full triplet run's review-packet.md is the briefing, not an article."""
+        run = self.source / "literature-review-full-bundle-20261103"
+        write_triplet(run)
+        (run / "review-packet.md").write_text("# 综述包\n\n简报正文。\n", encoding="utf-8")
+
+        manifest = wiki.build_snapshot(self.source, self.output)
+        topic = json.loads(
+            (self.output / "topics" / f"{manifest['topics'][0]['id']}.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(set(topic["versions"]), {"keyan", "zhihu", "xiaohongshu"})
+        for version in topic["versions"].values():
+            self.assertNotEqual(version["source_file"], "review-packet.md")
+
     def test_revisions_publish_as_ordered_version_keys(self) -> None:
         """Chat-driven revisions/<style>-vN.md become version keys of their own
         (keyan-v2), ordered after the base style, with revision/based_on/

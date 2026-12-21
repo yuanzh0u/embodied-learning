@@ -1,9 +1,13 @@
-"""Test helper: invoke a library entry the way the dispatchers do.
+"""Test helper: invoke a library entry the way the dispatchers do, plus shared
+network fakes.
 
 The library exposes ``run(args) -> int`` (no argparse, no ``main``); the
 dispatcher owns the flag table. Tests that used to call ``mod.main([...])``
 call :func:`invoke` instead — same argv, same exit code, and the module
 globals stay patchable via ``mock.patch.object(mod, ...)``.
+
+:func:`arxiv_atom` / :class:`FakeFetcher` are the shared URL-substring network
+mock used by identity-resolution and draft-audit tests.
 """
 from __future__ import annotations
 
@@ -57,3 +61,31 @@ def parse(entry: str, subcommand: str, argv: list[str]):
     parser = module._parser_for(subcommand)
     parser.prog = subcommand
     return parser.parse_args(argv)
+
+
+def arxiv_atom(title, authors, year, arxiv_id):
+    """Minimal arXiv Atom feed with one entry — the shape parse_feed expects."""
+    entries = "".join(f"<author><name>{a}</name></author>" for a in authors)
+    return (
+        '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">'
+        f"<entry><id>http://arxiv.org/abs/{arxiv_id}</id>"
+        f"<title>{title}</title>{entries}"
+        f"<published>{year}-01-01T00:00:00Z</published></entry></feed>"
+    ).encode()
+
+
+class FakeFetcher:
+    """URL-substring → bytes. Records calls so tests can assert zero-hit caching."""
+
+    def __init__(self, routes):
+        self.routes = routes
+        self.calls = []
+
+    def __call__(self, url, group):
+        self.calls.append((url, group))
+        for needle, payload in self.routes:
+            if needle in url:
+                if isinstance(payload, Exception):
+                    raise payload
+                return payload
+        raise AssertionError(f"unexpected url: {url}")

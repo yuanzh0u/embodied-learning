@@ -139,6 +139,28 @@ class CompleteCommandShapeTest(unittest.TestCase):
         self.assertEqual(index["label"], "slide-2302.01109")
         self.assertEqual(index["output_chars"], 3)
 
+    def test_bare_call_discovers_cli(self) -> None:
+        """2026-10-30 回归：complete() 不带 cli= 时曾把 None 直接塞进
+        subprocess.run 命令表（TypeError）；缺省发现 CLI 的责任在 harness。"""
+        captured: dict = {}
+
+        def fake_run(command, **run_kwargs):
+            captured["command"] = command
+            return subprocess.CompletedProcess(command, 0, "OUT", "")
+
+        with mock.patch.object(claude, "resolve_cli", return_value="/opt/bin/claude"):
+            with mock.patch.object(claude.subprocess, "run", side_effect=fake_run):
+                result = claude.complete("p", timeout_s=5)
+        self.assertEqual(captured["command"][0], "/opt/bin/claude")
+        self.assertEqual(result.stdout, "OUT")
+
+    def test_missing_cli_fails_loudly_before_spawn(self) -> None:
+        with mock.patch.object(claude, "resolve_cli", return_value=None):
+            with mock.patch.object(claude.subprocess, "run") as run:
+                with self.assertRaises(RuntimeError):
+                    claude.complete("p", timeout_s=5)
+        run.assert_not_called()
+
 
 class ChatTurnInHarnessTest(unittest.TestCase):
     """ChatTurn streams, archives, and stops exactly as wiki_chat's original —
