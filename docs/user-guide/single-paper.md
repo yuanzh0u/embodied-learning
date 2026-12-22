@@ -57,6 +57,8 @@ python3 skills/embodied-ai-paper-reader/scripts/read.py prepare-chat --arxiv-id 
 ```
 
 确保论文进池 + 深读完成，然后对话代理以深读笔记为上下文回答问题。
+在 Wiki 的**速读** tab 上向 Claude 提问时，当前速读卡（`pool/arxiv-<id>/quick-read_sudu.md`）
+会自动内联进本轮 prompt，模型直接对照你正在看的卡片回答。
 注意语义与 quick-read **相反**：`prepare-chat` 在深读不可用时可以降级继续（对话还能聊摘要级内容），
 而 `quick-read` / `paper-deck` 的退出码 3 表示失败。
 

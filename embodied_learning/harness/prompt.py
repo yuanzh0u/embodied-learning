@@ -639,11 +639,13 @@ def build_turn_prompt(
     ]
     return "\n".join(lines)
 
-def build_paper_turn_prompt(*, arxiv_id: str, message: str) -> str:
+def build_paper_turn_prompt(*, arxiv_id: str, message: str, quick_read_card: str = "") -> str:
     """Paper-chat kickoff/continuation prompt. The system prompt carries the
     standing instructions; this block pins the paper identity and points at
     the pooled full text + deep-read note. Prior turns ride on claude
-    --resume, keyed by the paper id."""
+    --resume, keyed by the paper id. ``quick_read_card`` is the 速读卡 text
+    when the user is on the quick-read page — inlined so the model sees what
+    the user is looking at without having to discover it."""
 
     lines = [
         "<paper_context>",
@@ -652,11 +654,18 @@ def build_paper_turn_prompt(*, arxiv_id: str, message: str) -> str:
         f"全文（HTML，给用户的阅读链接）：/api/reader/{arxiv_id}",
         f"深读笔记（若存在）：pool/arxiv-{arxiv_id}/note.json",
         f"抽取元数据：pool/arxiv-{arxiv_id}/extraction.json",
+        f"速读卡（若存在）：pool/arxiv-{arxiv_id}/quick-read_sudu.md",
         "回答前先读 paper.md 的相关章节；结论引用原文时给出所在小节标题。",
         "</paper_context>",
-        "",
-        message,
     ]
+    if quick_read_card.strip():
+        lines += [
+            "当前页面：速读卡。用户正在看这张卡并向你提问，回答请对照卡片内容与原文。",
+            "<quick_read_card>",
+            quick_read_card.strip(),
+            "</quick_read_card>",
+        ]
+    lines += ["", message]
     return "\n".join(lines)
 
 PAPER_CHAT_SYSTEM_PROMPT = (

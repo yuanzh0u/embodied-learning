@@ -763,6 +763,11 @@ class BuildResearchWikiTest(unittest.TestCase):
         self.assertIn("chatAvailable()", script)
         self.assertIn("getReader()", script)
         self.assertIn("function renderChatMarkdown(", script)
+        # Chat replies with GFM tables render as real HTML tables.
+        self.assertIn("function renderChatTable(", script)
+        self.assertIn("isChatTableSeparator", script)
+        self.assertIn('<div class="table-scroll"><table>', script)
+        self.assertIn(".chat-msg-assistant .markdown-body table", styles)
         # GitHub Pages has no local claude: the triggers must be hidden behind
         # the loopback-hostname guard, and no chat fetch may run there.
         self.assertIn('["localhost", "127.0.0.1", "::1"].includes(location.hostname)', script)
@@ -774,6 +779,35 @@ class BuildResearchWikiTest(unittest.TestCase):
         self.assertIn(".chat-panel.is-open", styles)
         self.assertIn(".chat-msg-user", styles)
         self.assertIn(".chat-msg-assistant", styles)
+
+    def test_chat_markdown_renders_gfm_tables(self) -> None:
+        """Run the real renderChatMarkdown (extracted from wiki.js) under node
+        so a table becomes <table> instead of a plain paragraph."""
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        script = (Path(__file__).resolve().parents[1] / "wiki" / "assets" / "wiki.js").read_text(encoding="utf-8")
+        start = script.index("  function renderChatTableRow(")
+        end = script.index("  function renderFinalAssistant(")
+        harness = (
+            "function escapeHtml(s){return String(s).replace(/&/g,'&amp;')"
+            ".replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');}\n"
+            + script[start:end]
+            + "\nprocess.stdout.write(renderChatMarkdown("
+            "'对比：\\n\\n| 方法 | 指标 |\\n| --- | :---: |\\n| A | **1.2** |\\n| B | 0.9 |\\n\\n结尾'));"
+        )
+        proc = subprocess.run([node, "-e", harness], capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        html = proc.stdout
+        self.assertIn('<div class="table-scroll"><table>', html)
+        self.assertIn("<th>方法</th><th>指标</th>", html)
+        self.assertIn("<td>A</td><td><strong>1.2</strong></td>", html)
+        self.assertIn("<td>B</td><td>0.9</td>", html)
+        self.assertNotIn("| --- |", html)
+        self.assertIn("<p>结尾</p>", html)
 
     def test_wiki_chat_pane_switcher_stays_clickable(self) -> None:
         """The three conversation panes (主题对话/论文对话/工作流) must be

@@ -1457,21 +1457,42 @@ Canonical: ${absoluteCanonical(topic)}
   }
 
   // Minimal markdown for finished assistant replies: fenced code, inline code,
-  // bold, links, headings, lists, paragraphs. Input is escaped first, so no
-  // raw HTML ever reaches innerHTML.
+  // bold, links, headings, lists, GFM tables, paragraphs. Input is escaped
+  // first, so no raw HTML ever reaches innerHTML.
+  function renderChatTableRow(line) {
+    let row = line.trim();
+    if (row.startsWith("|")) row = row.slice(1);
+    if (row.endsWith("|")) row = row.slice(0, -1);
+    return row.split("|").map((cell) => cell.trim());
+  }
+
+  function isChatTableSeparator(line) {
+    if (!line.includes("|")) return false;
+    const cells = renderChatTableRow(line);
+    return cells.length > 0 && cells.every((cell) => /^:?-+:?$/.test(cell));
+  }
+
+  function renderChatTable(headers, rows) {
+    const head = headers.map((cell) => `<th>${cell}</th>`).join("");
+    const body = rows
+      .map((row) => `<tr>${headers.map((_, index) => `<td>${row[index] || ""}</td>`).join("")}</tr>`)
+      .join("");
+    return `<div class="table-scroll"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+  }
+
   function renderChatMarkdown(text) {
     const escaped = escapeHtml(text);
     const fences = [];
     const withFences = escaped.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_match, lang, code) => {
       fences.push(`<pre><code${lang ? ` data-lang="${lang}"` : ""}>${code.replace(/\n$/, "")}</code></pre>`);
-      return ` FENCE${fences.length - 1} `;
+      return `\x00FENCE${fences.length - 1}\x00`;
     });
     const inline = withFences
       .replace(/`([^`\n]+)`/g, "<code>$1</code>")
       .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-    const blocks = inline.split(/\n{2,}/).map((block) => {
-      const fenceMatch = block.match(/^ FENCE(\d+) $/);
+    const renderTextBlock = (block) => {
+      const fenceMatch = block.match(/^\x00FENCE(\d+)\x00$/);
       if (fenceMatch) return fences[Number(fenceMatch[1])];
       const lines = block.split("\n");
       if (lines.every((line) => /^\s*([-*]|\d+\.)\s+/.test(line))) {
@@ -1484,6 +1505,34 @@ Canonical: ${absoluteCanonical(topic)}
         return `<h${level}>${heading[2]}</h${level}>`;
       }
       return `<p>${block.replace(/\n/g, "<br>")}</p>`;
+    };
+    const blocks = inline.split(/\n{2,}/).map((block) => {
+      const lines = block.split("\n");
+      const parts = [];
+      let buffer = [];
+      const flush = () => {
+        if (!buffer.length) return;
+        parts.push(renderTextBlock(buffer.join("\n")));
+        buffer = [];
+      };
+      for (let i = 0; i < lines.length; i += 1) {
+        if (i + 1 < lines.length && lines[i].includes("|") && isChatTableSeparator(lines[i + 1])) {
+          flush();
+          const headers = renderChatTableRow(lines[i]);
+          const rows = [];
+          i += 2;
+          while (i < lines.length && lines[i].includes("|") && !isChatTableSeparator(lines[i])) {
+            rows.push(renderChatTableRow(lines[i]));
+            i += 1;
+          }
+          i -= 1;
+          parts.push(renderChatTable(headers, rows));
+          continue;
+        }
+        buffer.push(lines[i]);
+      }
+      flush();
+      return parts.join("");
     });
     return blocks.join("");
   }
@@ -2199,6 +2248,13 @@ Canonical: ${absoluteCanonical(topic)}
     nodes.chatInput.focus();
   }
 
+  function currentReaderView(paperId) {
+    if (!readerViewActive() || parsePaperRoute() !== paperId) return "paper";
+    if (!nodes.readerQuickReadBody.hidden) return "quickread";
+    if (!nodes.readerSlideDeckBody.hidden) return "slidedeck";
+    return "paper";
+  }
+
   async function streamPaperChat(composedMessage, displayText) {
     if (!state.chat.paperId) {
       showToast("先在上方输入 arXiv 论文 ID 并载入。");
@@ -2208,7 +2264,12 @@ Canonical: ${absoluteCanonical(topic)}
     appendChatUserMessage(displayText, []);
     await streamTurn({
       endpoint: "api/paper/chat",
-      payload: { arxiv_id: state.chat.paperId, message: composedMessage, model: selectedChatModel() || undefined },
+      payload: {
+        arxiv_id: state.chat.paperId,
+        message: composedMessage,
+        model: selectedChatModel() || undefined,
+        view: currentReaderView(state.chat.paperId),
+      },
       onEvent: handlePaperChatEvent,
       history: state.chat.paperMessages,
       errorLabel: "对话失败",

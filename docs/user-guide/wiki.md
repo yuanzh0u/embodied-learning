@@ -71,8 +71,11 @@ python3 scripts/wiki.py serve --kb-root ~/Documents/arxiv   # 换知识库
 
 ## 论文对话 / 速读 / 汇报
 
-- **论文对话**：按 arXiv ID 起对话，以深读笔记为上下文（`read.py prepare-chat` 预备）。
+- **论文对话**：按 arXiv ID 起对话，以深读笔记为上下文（`read.py prepare-chat` 预备）；
+  在**速读** tab 上提问时自动把速读卡内容一并加载进本轮 prompt。
 - **速读** tab：浏览池内 `quick-read_sudu.md` 卡片，可现场触发新卡（`read.py quick-read`）。
+- **单篇阅读**：内嵌 arXiv reader 只显示正文，arXiv 站点头部、页面导航与 logo 会被清洗掉
+  （池内 `paper.html` 同样过清洗）。
 - **汇报放映**：run 级 / 单篇 reveal.js deck（`write.py run-deck` / `paper-deck`），产物生成后重建快照即可见。
 
 细节见[单篇工具](single-paper.md)。

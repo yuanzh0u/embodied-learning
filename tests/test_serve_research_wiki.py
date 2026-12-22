@@ -1527,6 +1527,32 @@ class ReaderEndpointTest(ChatServerHarness):
         self.assertIn('data-reader-doc="unavailable"', raw)
         self.assertIn("1905.02688", raw)
 
+    def test_reader_cleans_pooled_raw_html(self):
+        """The pool stores the raw fetched LaTeXML page (site header, nav,
+        arXiv logo included); the reader must clean it like a fetched one."""
+        calls = []
+        self._mock_fetch(calls)
+        pool_dir = self.kb_root / "pool" / "arxiv-2402.10329"
+        pool_dir.mkdir(parents=True, exist_ok=True)
+        (pool_dir / "paper.html").write_text(
+            "<html><body>"
+            '<header class="arxiv-html-header"><img alt="arXiv logo" src="/static/logo.svg">'
+            '<nav class="html-header-nav">menu</nav></header>'
+            '<nav class="ltx_page_navbar">toc</nav>'
+            '<div class="ltx_page_content"><article><h1>Paper</h1>'
+            '<p>body <img src="2402.10329v3/fig1.png"></p></article></div>'
+            "</body></html>",
+            encoding="utf-8",
+        )
+        status, raw, _ = self.request("GET", "/api/reader/2402.10329")
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertIn('data-reader-doc="ok"', raw)
+        self.assertIn("body", raw)
+        self.assertIn('src="https://arxiv.org/html/2402.10329v3/fig1.png"', raw)
+        for chrome in ("arxiv-html-header", "arXiv logo", "ltx_page_navbar", "html-header-nav"):
+            self.assertNotIn(chrome, raw)
+        self.assertEqual(calls, [])  # pool answered; no fetch needed
+
 
 class PaperChatEndpointTest(ChatServerHarness):
     """Paper chat: per-arXiv-id conversation with pool+deep-read preparation.
@@ -1616,6 +1642,33 @@ class PaperChatEndpointTest(ChatServerHarness):
         self.assertEqual(status, HTTPStatus.OK)
         self.assertEqual(payload["messages"], [])
         self.assertEqual(payload["deep_read_status"], "pass")
+
+    def test_quickread_view_inlines_card_into_prompt(self):
+        pool_dir = self.kb_root / "pool" / "arxiv-2402.10329"
+        pool_dir.mkdir(parents=True, exist_ok=True)
+        (pool_dir / "quick-read_sudu.md").write_text(
+            "# 速读卡\n\n速读卡独有标记 SUDU-MARKER。\n", encoding="utf-8"
+        )
+        self.request(
+            "POST", "/api/paper/chat",
+            {"arxiv_id": "2402.10329", "message": "卡片里说的对吗？", "view": "quickread"},
+        )
+        prompt = FakeTurn.instances[-1].kwargs["prompt"]
+        self.assertIn("<quick_read_card>", prompt)
+        self.assertIn("SUDU-MARKER", prompt)
+        self.assertIn("当前页面：速读卡", prompt)
+
+    def test_paper_view_does_not_inline_quickread_card(self):
+        pool_dir = self.kb_root / "pool" / "arxiv-2402.10329"
+        pool_dir.mkdir(parents=True, exist_ok=True)
+        (pool_dir / "quick-read_sudu.md").write_text("SUDU-MARKER", encoding="utf-8")
+        self.request(
+            "POST", "/api/paper/chat",
+            {"arxiv_id": "2402.10329", "message": "方法是什么？", "view": "paper"},
+        )
+        prompt = FakeTurn.instances[-1].kwargs["prompt"]
+        self.assertNotIn("<quick_read_card>", prompt)
+        self.assertNotIn("SUDU-MARKER", prompt)
 
 
 class QuickReadEndpointTest(ChatServerHarness):
