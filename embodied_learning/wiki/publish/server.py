@@ -413,8 +413,13 @@ class WikiHandler(SimpleHTTPRequestHandler):
         super().__init__(*args, directory=str(wiki_root), **kwargs)
 
     def end_headers(self) -> None:
-        if self.path.startswith("/data/"):
+        path = urlparse(self.path).path
+        if path.startswith("/data/"):
             self.send_header("Cache-Control", "no-store")
+        elif path in {"/", "/index.html"} or path.startswith("/assets/"):
+            # Static frontend: revalidate on every load (paired with the ?v=
+            # bump in index.html) so a cached wiki.js never outlives a fix.
+            self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         super().end_headers()
@@ -472,12 +477,16 @@ class WikiHandler(SimpleHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "无效的 arXiv ID。"})
             return
         payload = ""
-        # Pool first: papers already extracted by any review run carry a
-        # cleaned copy in the shared pool — zero network, zero re-parse.
+        # Pool first: papers already extracted by any review run carry the
+        # raw fetched LaTeXML page — zero network. It still needs the reader
+        # cleaning pass: the raw page ships arXiv's site header/nav/logo.
         pooled = pool_root(self.kb_root) / f"arxiv-{paper_id}" / "paper.html"
         if pooled.is_file() and pooled.stat().st_size > 0:
             try:
-                payload = pooled.read_text(encoding="utf-8", errors="replace")
+                raw = pooled.read_text(encoding="utf-8", errors="replace")
+                payload = arxiv_reader.build_document(
+                    paper_id, raw, base_url=f"https://arxiv.org/html/{paper_id}"
+                ) or ""
             except OSError:
                 payload = ""
         if not payload.strip():
@@ -1440,7 +1449,19 @@ class WikiHandler(SimpleHTTPRequestHandler):
                 paper_stage("mining", f"使用缓存：{cached}")
 
             resumed = (registry.get(key) or {}).get("session_id")
-            prompt = wiki_chat.build_paper_turn_prompt(arxiv_id=paper_id, message=message)
+            # On the 速读 tab the user is asking about the card on screen, so
+            # inline it into the prompt instead of making the model go find it.
+            quick_read_card = ""
+            if str(body.get("view") or "") == "quickread":
+                card_path = self._quick_read_article_path(paper_id)
+                if card_path.is_file():
+                    try:
+                        quick_read_card = card_path.read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        quick_read_card = ""
+            prompt = wiki_chat.build_paper_turn_prompt(
+                arxiv_id=paper_id, message=message, quick_read_card=quick_read_card
+            )
             turn, session_was_reset = self._spawn_turn(self._new_paper_chat_turn, prompt, resumed, model)
             if session_was_reset:
                 registry.reset(key)
