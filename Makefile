@@ -8,7 +8,8 @@ TEST_SUITES := \
 	tests \
 	skills/embodied-ai-literature-hub/tests \
 	skills/embodied-ai-paper-reader/tests \
-	skills/embodied-ai-review-writer/tests
+	skills/embodied-ai-review-writer/tests \
+	skills/embodied-ai-industry-intel/tests
 
 .PHONY: help test test-knowledge validate
 

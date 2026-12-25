@@ -45,6 +45,7 @@ Choose the smallest workflow that answers the user's actual question:
 | Understand a named paper in depth | Reuse a valid note for that paper/version when it covers the question; otherwise use `embodied-ai-paper-reader` for that paper | An 8/15/30-paper review merely to explain one paper |
 | Answer a bounded new technical question | Check existing evidence first; fill the specific evidence gap and state remaining uncertainty | Broad search to meet a literature-review paper quota |
 | Produce an explicitly requested literature review or survey | Use `embodied-ai-review-writer`, which orchestrates planning, discovery, paper reading, and writing | Treating a partial search as a completed review |
+| Industry / competitive research (companies, funding, products, policy) | Use `embodied-ai-industry-intel` (18 source families → company registry → fact events → workbook/offline HTML → audited report) | Forcing company facts through the paper-only evidence contracts |
 
 The review's coverage and accepted-paper floors apply to formal reviews, not ordinary discussion or a standalone paper explanation. Standalone reading still follows the paper-reader's evidence and audit requirements before promoting claims. Keep informal explanations distinct from accepted evidence; do not create a `literature-review-*` folder unless that bundle is actually intended. Reuse existing evidence without claiming it was newly read; a new question or paper version can require targeted rechecking.
 

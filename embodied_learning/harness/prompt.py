@@ -75,17 +75,17 @@ def read_skeleton_output(raw: str) -> dict | None:
     return payload if payload.get("cards") is not None else None
 
 
-def _first_json_object(raw: str):
-    """Extract the first balanced JSON object from model output.
+def _first_json_balanced(raw: str, opener: str, closer: str):
+    """Extract the first balanced JSON value delimited by opener/closer.
 
-    Greedy ``\\{.*\\}`` breaks on fenced output whose tail carries stray
-    braces (2026-11-03 MatrixCity deep read); balanced-brace scanning with
-    string/escape tracking stops at the object's own closing brace."""
+    Greedy regexes break on fenced output whose tail carries stray braces
+    (2026-11-03 MatrixCity deep read); balanced scanning with string/escape
+    tracking stops at the value's own closing delimiter."""
     import json
 
     start = -1
     while True:
-        start = raw.find("{", start + 1)
+        start = raw.find(opener, start + 1)
         if start < 0:
             return None
         depth = 0
@@ -102,17 +102,19 @@ def _first_json_object(raw: str):
                     in_string = False
             elif ch == '"':
                 in_string = True
-            elif ch == "{":
+            elif ch == opener:
                 depth += 1
-            elif ch == "}":
+            elif ch == closer:
                 depth -= 1
                 if depth == 0:
                     try:
                         return json.loads(raw[start : index + 1])
                     except json.JSONDecodeError:
-                        break  # brace-balanced but not JSON; try the next brace
-        # unbalanced/truncated object: advance the start brace and retry
+                        break  # balanced but not JSON; try the next opener
 
+
+def _first_json_object(raw: str):
+    return _first_json_balanced(raw, "{", "}")
 
 _SKELETON_TOP_ALIASES = {
     "paper_id": "arxiv_id",
@@ -1127,3 +1129,129 @@ def evidence_prose_consistency_prompt(sentence: str, event: dict) -> str:
         ensure_ascii=False,
     )
     return EVIDENCE_PROSE_CONSISTENCY_PROMPT.format(sentence=str(sentence or ""), event=event_text)
+
+
+# ---- industry-intel agents (specs/003-industry-intel) -----------------------
+# Four prompts for the multi-source industry pipeline: web-search degradation,
+# entity extraction, fact extraction with quote/locator verification, and the
+# headless industry report writer. Wording lives only here (ADR 0005).
+
+INDUSTRY_PROMPT_VERSION = "industry-intel-v1"
+
+
+INDUSTRY_WEB_RESEARCH_PROMPT = """你是产业调研检索员。用 WebSearch/WebFetch 查找与任务相关的公开来源，只返回真实访问过或搜索结果中真实出现的 URL。
+
+任务：{query}
+数据源家族：{family}
+最多返回 {limit} 条。
+
+只输出一个 JSON 数组，每项字段：
+{{"url": "https://...", "title": "标题", "snippet": "页面中能支撑事实的原文短摘录（≤300字）", "published_at": "YYYY-MM-DD 或空", "company": {{"name": "相关公司规范名", "website": "官网", "country": "国家"}}}}
+company 字段在条目与某家公司相关时填写，否则省略。禁止编造 URL 与数字；查不到就返回 []。
+"""
+
+INDUSTRY_ENTITY_EXTRACT_PROMPT = """从给定的来源摘录中识别公司实体，输出 JSON 数组。
+
+来源文本：
+{text}
+
+每项字段：
+{{"name": "公司规范名", "name_zh": "中文名或空", "website": "官网 URL 或空", "country": "国家或空", "aliases": ["别名"], "chain_segments": ["产业链环节 id"], "identifiers": {{"cik": "", "ticker": "", "uscc": "", "wikidata": ""}}, "evidence_quote": "文本中支撑该公司存在的原句"}}
+
+只输出 JSON 数组；文本中没有公司就输出 []。不要编造官网或标识符，缺失填空字符串。
+"""
+
+INDUSTRY_FACT_EXTRACT_PROMPT = """从来源快照中为公司「{company}」抽取事实事件。只抽取文本明确写出的事实；没有就返回 []。
+
+来源 URL：{url}
+来源快照文本：
+{text}
+
+只输出 JSON 数组，每项字段：
+{{"fact_type": "funding_round|valuation|total_funding|revenue|sales_orders|customers_deployments|products|employees|leadership|partnerships|facilities_capacity|patents_count|hiring|public_market|policy|awards|equity_chain|company_profile|other",
+  "value": {{...结构化值...}},
+  "statement": "一句中文事实陈述",
+  "quote": "快照文本中的逐字原句（必须能在上面文本中逐字找到）",
+  "locator": "章节标题或字段路径",
+  "published_at": "YYYY-MM-DD 或空"}}
+
+数值事实（金额、销量、员工数、收入、估值）必须在 value 里给出原始币种/单位/期间；文本未明确给出时不要猜。严格输出 JSON 数组。
+"""
+
+INDUSTRY_WRITER_PROMPT = """你是一名产业研究员。只依据下面的产业简报与证据事件写一份中文产业调研报告，输出 Markdown 正文。
+
+硬约束：
+1. 每个数字和关键断言后必须紧跟事件链接：[IR-....](facts.jsonl#IR-....)，事件 ID 必须来自简报允许列表。
+2. 不得出现简报与证据之外的数字、公司或融资轮次；缺失项只能写“未披露”。
+3. 简报自身的统计数字（公司数、链接数、事实数、数据源个数等）不要在正文写具体数值，改为文字描述（如“本轮简报公司池”“覆盖门状态为未通过”），避免无事件链接的数字断言。
+4. 文章结构固定五章：总览 / 产业链与全球格局 / 公司名录与竞品对比 / 融资、销量与股权 / 数据源与核验方法。
+5. 不要写寒暄、不要输出 JSON、不要改文件名。
+
+产业简报：
+{brief}
+
+允许引用的事件列表（截断）：
+{events}
+"""
+
+
+def build_industry_web_research_prompt(query: str, family: str, limit: int) -> str:
+    return INDUSTRY_WEB_RESEARCH_PROMPT.format(query=str(query or ""), family=str(family or ""), limit=int(limit))
+
+
+def _json_array_of_dicts(raw: str) -> list[dict]:
+    payload = _first_json_balanced(raw or "", "[", "]")
+    return [item for item in payload if isinstance(item, dict)] if isinstance(payload, list) else []
+
+
+def read_industry_web_output(raw: str) -> list[dict]:
+    return _json_array_of_dicts(raw)
+
+
+def build_industry_entity_prompt(text: str) -> str:
+    return INDUSTRY_ENTITY_EXTRACT_PROMPT.format(text=str(text or "")[:8000])
+
+
+def read_industry_entity_output(raw: str) -> list[dict]:
+    return _json_array_of_dicts(raw)
+
+
+def build_industry_fact_prompt(company: str, url: str, text: str) -> str:
+    return INDUSTRY_FACT_EXTRACT_PROMPT.format(
+        company=str(company or ""), url=str(url or ""), text=str(text or "")[:12000],
+    )
+
+
+def read_industry_fact_output(raw: str) -> list[dict]:
+    return _json_array_of_dicts(raw)
+
+
+def build_industry_writer_prompt(brief: str, events_text: str) -> str:
+    return INDUSTRY_WRITER_PROMPT.format(brief=str(brief or "")[:20000], events=str(events_text or "")[:30000])
+
+
+# ---- industry-intel discovery (company extraction from list/directory pages) --
+
+INDUSTRY_DISCOVERY_PROMPT = """你是产业调研实体抽取员。下面是从搜索结果收集到的若干页面片段，请抽出其中明确提到的**具身智能/机器人相关公司**。
+
+页面：
+{pages}
+
+只输出一个 JSON 数组，每项字段：
+{{"name": "公司规范英文名", "name_zh": "中文名或空", "website": "官网 URL（只在文本中出现时填写，否则空）", "country": "国家或空", "aliases": ["别名"], "chain_segments": ["产业链环节 id，可为空"], "evidence_quote": "文本中提到该公司的原句"}}
+
+规则：只抽文本中出现的公司，不编造官网/国家/名称；同一公司在不同页面重复只输出一次；最多 40 家。
+"""
+
+
+def build_industry_discovery_prompt(pages: list[dict]) -> str:
+    blocks = []
+    for page in pages:
+        blocks.append(
+            f"### {page.get('title', '')}\nURL: {page.get('url', '')}\n{str(page.get('content', ''))[:3000]}"
+        )
+    return INDUSTRY_DISCOVERY_PROMPT.format(pages="\n\n".join(blocks))
+
+
+def read_industry_discovery_output(raw: str) -> list[dict]:
+    return _json_array_of_dicts(raw)

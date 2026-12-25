@@ -1,5 +1,8 @@
 # CHANGELOG
 
+## Unreleased (20261223)
+1. industry-intel fourth skill: 18-source-family industry/competitive research pipeline (collect → conservative company registry → provenance-bound fact events with conflicts/inference → coverage → brief → writer → mechanical XLSX/CSV/offline interactive HTML → audit gates → settle) with `intel.py` dispatcher and `embodied_learning/industry/` library (ADR 0006, specs/003-industry-intel)
+
 ## 0.1.0 (20261015)
 1. evidence-first research hub: literature review pipeline with claim-support audits and bounded conclusions
 2. three-skill consolidation (literature-hub / paper-reader / review-writer) and six-domain dispatchers (`run.py` / `wiki.py` / `search.py` / `fetch.py` / `read.py` / `write.py`)

@@ -149,6 +149,18 @@ deliberate — do not blur them:
 3. **`embodied-ai-review-writer`** (写作) — owns the review end to end: orchestrates
    `hub → reader → review packet → writing brief` and synthesizes the final deliverable.
 
+**Independent fourth skill (industry / competitive research):** `embodied-ai-industry-intel`
+(`skills/embodied-ai-industry-intel/scripts/intel.py`, library `embodied_learning/industry/`) runs
+the same evidence discipline over companies: 18 fixed source families → conservative registry →
+provenance-bound fact events (conflicts + explicit inference) → coverage/brief → writer → XLSX/CSV/
+single-file offline HTML + audited report → settle into the local KB. It does not touch the
+literature-review contracts (ADR 0006, `specs/003-industry-intel/`). One-command run:
+
+```bash
+python3 skills/embodied-ai-industry-intel/scripts/intel.py launch \
+  --topic "全球具身智能产业调研" --kb-root ~/Documents/arxiv --profile demo
+```
+
 **Handoff contract (easy to get wrong):**
 - The planner JSON keeps channels separate: `queries` (arXiv API) vs. `browser_fallback_queries` vs.
   `web_calibration_queries`. `search.py search-arxiv --query-file` reads only the top-level `queries` entries.

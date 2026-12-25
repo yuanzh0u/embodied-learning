@@ -5,7 +5,7 @@
 与之相对的两层：
 
 - `embodied_learning/`（Python 包）——数据处理的具体实现（检索、抓取、解析、知识库模型），无 CLI；
-- `skills/*/scripts/`——三个技能（检索 hub / 阅读 reader / 写作 writer）的**薄入口**，每个文件只做 argparse 翻译然后 import `embodied_learning.*`；技能内部约定见各 `SKILL.md`。
+- `skills/*/scripts/`——四个技能（检索 hub / 阅读 reader / 写作 writer / 产业情报 industry-intel）的**薄入口**，每个文件只做 argparse 翻译然后 import `embodied_learning.*`；技能内部约定见各 `SKILL.md`。产业情报独立于论文综述链（ADR 0006）：`skills/embodied-ai-industry-intel/scripts/intel.py`（`init / plan / collect / registry / extract-facts / coverage / packet / render / audit-facts / audit-report / check-bundle / pipeline / status / finalize / launch`），实现全在 `embodied_learning/industry/`，产物落本地 KB（`work/industry-research-*` → settle 到 `evidence/`，目录 `knowledge/industry-research-catalog.md`）。
 
 一句话分工：**skills 管单阶段能力，scripts 管跨阶段的编排、门禁与发布。**
 

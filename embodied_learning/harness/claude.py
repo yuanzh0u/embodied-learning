@@ -472,6 +472,7 @@ def complete(
     cli: str | None = None,
     model: str = DRIVER_AGENT_MODEL,
     permission_mode: str | None = DEFAULT_PERMISSION_MODE,
+    allowed_tools: str | None = None,
     cwd: str | Path | None = None,
     env: dict[str, str] | None = None,
     label: str = "",
@@ -548,12 +549,15 @@ def complete(
                 cli=cli,
                 model=current_model,
                 permission_mode=permission_mode,
+                allowed_tools=allowed_tools,
                 system_prompt=system_prompt,
             )
         else:
             command = [cli, "-p", "--model", current_model, "--output-format", ONE_SHOT_OUTPUT_FORMAT]
             if permission_mode:
                 command += ["--permission-mode", permission_mode]
+            if allowed_tools:
+                command += ["--allowedTools", allowed_tools]
             if system_prompt:
                 command += ["--append-system-prompt", system_prompt]
         begun = time.monotonic()
