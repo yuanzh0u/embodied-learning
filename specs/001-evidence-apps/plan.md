@@ -402,4 +402,3 @@ class MaterialCard:
 | 3.3 程序一实跑 | AC-1 34/34、AC-2 ≥10 条两级留档 | 34/34 verdict；fidelity 64 条两级判定（语义层重跑：supported 37 / not-found 12 / unverifiable 10 / overstated 4 / contradicted 1；tier llm 60 / deterministic 4）、judgments 60 条留档（judgments-fidelity-60.jsonl）——tier 分列入档，≥10 满足（review.md §二） |
 | 3.4 重放 | AC-3 逐条一致 | replay 机制在档（Judgment 三要素 + mismatch 退出非零单测覆盖）；60 条 LLM 生产判定已留档可 `--replay`，replay 生产实跑待补——AC-3 判部分（review.md §二） |
 | 5.5 样本草稿 | AC-4/5 人工复核 | 12 引用三态齐（10/1/1，exit 1=契约）；30 条判定（4 确定性 error + 7 LLM error + 13 warning + 6 ok），EV-2608-0053 措辞漂移演示到位（report §3.3.2） |
-
