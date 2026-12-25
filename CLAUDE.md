@@ -102,10 +102,11 @@ Canonical literature-mining chain (see `embodied-ai-literature-hub/SKILL.md` for
 ```bash
 python3 skills/embodied-ai-literature-hub/scripts/search.py build-query-plan --topic "..." --family umi \
   --knowledge-id EA-DATA --output /tmp/plan.json --markdown-output /tmp/plan.md
-python3 skills/embodied-ai-literature-hub/scripts/search.py search-semantic-scholar --query-file /tmp/plan.json \
-  --start-date 2023-01-01 --end-date 2026-06-06 --output /tmp/s2-candidates.json   # default metadata-search backend
 python3 skills/embodied-ai-literature-hub/scripts/search.py search-arxiv --query-file /tmp/plan.json \
-  --start-date 2023-01-01 --end-date 2026-06-06 --output /tmp/candidates.json
+  --start-date 2023-01-01 --end-date 2026-06-06 --output /tmp/candidates.json   # default metadata-search backend
+# Optional second channel only (the public S2 API is rate-limited/unavailable for long stretches):
+python3 skills/embodied-ai-literature-hub/scripts/search.py search-semantic-scholar --query-file /tmp/plan.json \
+  --start-date 2023-01-01 --end-date 2026-06-06 --output /tmp/s2-candidates.json
 # Offline retrieval (no network): pass --metadata-snapshot with an OAI JSONL snapshot, or a
 # SQLite/FTS5 database built once via `search.py build-snapshot-db --snapshot-jsonl <jsonl> --db <db>`
 # (seconds per round vs minutes; db at ~/Documents/arxiv/arxiv-metadata-oai-snapshot.sqlite).

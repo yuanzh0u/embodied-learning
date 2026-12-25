@@ -41,7 +41,6 @@ import json
 import os
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
@@ -83,15 +82,17 @@ def resolve_interval(group: str, min_interval: float | None = None) -> float:
 
 
 def group_for_url(url: str) -> str:
-    """Best-effort policy group for a URL; unknown hosts get their own group."""
-    host = urllib.parse.urlsplit(url).netloc.rsplit("@", 1)[-1].split(":", 1)[0].lower()
-    if host.endswith("arxiv.org"):
-        return "arxiv"
-    if host.endswith("semanticscholar.org"):
-        return "semanticscholar"
-    if "arxiv2md" in host:
-        return "arxiv2md"
-    return host or "unknown"
+    """Best-effort policy group for a URL; unknown hosts get their own group.
+
+    Host -> group mapping lives in the source catalog (``sources.py``) so a
+    newly registered source cannot drift from its pacing group.
+    """
+    from embodied_learning import sources as source_catalog  # local: sources.probe calls back into ratelimit
+
+    source = source_catalog.source_for_url(url)
+    if source is not None:
+        return source.rate_group
+    return source_catalog.host_of(url) or "unknown"
 
 
 def _lock_path(group: str) -> Path:

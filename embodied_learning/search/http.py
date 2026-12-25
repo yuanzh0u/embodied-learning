@@ -9,7 +9,13 @@ this module only decides whether and how long to wait between attempts.
 
 from __future__ import annotations
 
+import json
+import time
 import urllib.error
+import urllib.request
+from typing import Any, Callable
+
+from embodied_learning import ratelimit
 from embodied_learning.config import MAX_RETRIES, TRANSIENT_HTTP_CODES
 
 
@@ -42,3 +48,32 @@ def retry_wait_seconds(exc: Exception, attempt: int, retry_base_seconds: float, 
     if retry_after is not None:
         return max(0.0, min(retry_after, retry_max_seconds))
     return max(0.0, min(retry_base_seconds * (2**attempt), retry_max_seconds))
+
+
+def fetch_gated_json(
+    request: urllib.request.Request,
+    *,
+    group: str,
+    timeout: float,
+    retries: int,
+    wait: Callable[[Exception, int], float],
+    retry_http_codes: frozenset[int] = TRANSIENT_HTTP_CODES,
+) -> Any | None:
+    """GET one JSON payload through the machine-wide gate, with a retry loop.
+
+    ``wait(exc, attempt)`` returns the seconds to sleep after a retryable
+    failure: HTTP errors in ``retry_http_codes`` and transport errors. Any
+    other HTTP error raises immediately; ``None`` is returned when retries are
+    exhausted.
+    """
+    for attempt in range(max(1, retries)):
+        try:
+            with ratelimit.gated_urlopen(request, group=group, timeout=timeout) as response:
+                return json.loads(response.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as exc:
+            if exc.code not in retry_http_codes:
+                raise
+            time.sleep(wait(exc, attempt))
+        except Exception as exc:  # noqa: BLE001 - transient transport failure
+            time.sleep(wait(exc, attempt))
+    return None

@@ -775,6 +775,8 @@ def _harvest_curated_list_main(argv: list[str] | None = None) -> int:
 # ---- dispatch ----------------------------------------------------------------
 
 def _query_plan_cache_parser() -> argparse.ArgumentParser:
+    from embodied_learning.search import query_plan_cache
+
     parser = argparse.ArgumentParser(description=query_plan_cache.__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -823,6 +825,8 @@ def _query_plan_cache_parser() -> argparse.ArgumentParser:
 
 
 def _persona_parser() -> argparse.ArgumentParser:
+    from embodied_learning.search import persona
+
     parser = argparse.ArgumentParser(description=persona.__doc__)
     parser.add_argument("--topic", required=True, help="Chinese or English embodied-AI topic.")
     parser.add_argument("--knowledge-id", action="append", default=[], help="EA knowledge ID (e.g. EA-SENSOR). May be repeated.")
@@ -834,6 +838,8 @@ def _persona_parser() -> argparse.ArgumentParser:
 
 
 def _persona_suggest_parser() -> argparse.ArgumentParser:
+    from embodied_learning.search import persona_suggest
+
     parser = argparse.ArgumentParser(description=persona_suggest.__doc__)
     parser.add_argument("--plan", required=True, help="Current query-plan.json.")
     parser.add_argument("--coverage-report", help="Coverage report from the literature hub retrieval round.")
@@ -845,7 +851,90 @@ def _persona_suggest_parser() -> argparse.ArgumentParser:
 
 
 def _registry_titles_parser() -> argparse.ArgumentParser:
+    from embodied_learning.search import registry_titles
+
     return registry_titles.build_parser()
+
+
+def _list_sources_parser() -> argparse.ArgumentParser:
+    from embodied_learning import sources
+
+    parser = argparse.ArgumentParser(description=sources.__doc__)
+    parser.add_argument("--source", action="append", default=[], help="Only this source id (repeatable).")
+    parser.add_argument("--probe", action="store_true", help="One gated reachability GET per source (first endpoint); prints JSON rows.")
+    parser.add_argument("--format", choices=("text", "json"), default="text", help="Output format (default text).")
+    parser.add_argument("--timeout", type=float, default=8.0, help="Per-probe timeout in seconds.")
+    return parser
+
+
+def _list_conferences_parser() -> argparse.ArgumentParser:
+    from embodied_learning.search import conferences
+
+    parser = argparse.ArgumentParser(description=conferences.__doc__)
+    parser.add_argument("--format", choices=("text", "json"), default="text", help="Output format (default text).")
+    return parser
+
+
+def _list_journals_parser() -> argparse.ArgumentParser:
+    from embodied_learning.search import journals
+
+    parser = argparse.ArgumentParser(description=journals.__doc__)
+    parser.add_argument("--format", choices=("text", "json"), default="text", help="Output format (default text).")
+    return parser
+
+
+def _harvest_openalex_parser() -> argparse.ArgumentParser:
+    from embodied_learning.search import openalex
+
+    parser = argparse.ArgumentParser(description=openalex.__doc__)
+    parser.add_argument("--journal", required=True,
+                        help="Journal id from list-journals (tpami, ijcv, tog, ral, ...) or a raw OpenAlex source id (S...).")
+    parser.add_argument("--from-date", default="2024-01-01", help="Inclusive publication date lower bound (YYYY-MM-DD).")
+    parser.add_argument("--to-date", default="2026-12-31", help="Inclusive publication date upper bound (YYYY-MM-DD).")
+    parser.add_argument("--output", help="Output JSONL path (default: <journal>_works.jsonl in cwd).")
+    parser.add_argument("--progress", help="Progress JSON path (default: <output-stem>.progress.json beside --output).")
+    parser.add_argument("--per-page", type=int, default=openalex.PER_PAGE, help="Page size (numbered page paging, default 200).")
+    parser.add_argument("--timeout", type=float, default=openalex.DEFAULT_TIMEOUT_S, help="Per-request timeout in seconds.")
+    parser.add_argument("--retries", type=int, default=openalex.DEFAULT_RETRIES, help="Retries per page.")
+    return parser
+
+
+def _harvest_openreview_parser() -> argparse.ArgumentParser:
+    from embodied_learning.search import openreview
+
+    parser = argparse.ArgumentParser(description=openreview.__doc__)
+    parser.add_argument("--invitation", help="OpenReview invitation, e.g. ICLR.cc/2027/Conference/-/Submission (or use --conference + --year).")
+    parser.add_argument("--conference", help="Conference id from list-conferences (iclr, 3dv, ...; only venues on OpenReview).")
+    parser.add_argument("--year", help="Conference year, required with --conference.")
+    parser.add_argument("--term", action="append", default=[], help="Search term for the fan-out (repeatable).")
+    parser.add_argument("--terms-file", help="File of search terms (JSON array or one term per line).")
+    parser.add_argument("--use-vocabulary", action="store_true", help="Add the built-in broad ML term vocabulary.")
+    parser.add_argument("--output", default="notes.jsonl", help="Raw notes JSONL (one note per line, appended/resumable).")
+    parser.add_argument("--progress", help="Progress JSON path (default: <output-stem>.progress.json beside --output).")
+    parser.add_argument("--limit", type=int, default=openreview.LIMIT, help="Page size per search request (default 1000).")
+    parser.add_argument("--max-offset", type=int, default=openreview.DEFAULT_MAX_OFFSET,
+                        help="Last offset to poll per term (default 1000: two fast head pages).")
+    parser.add_argument("--timeout", type=float, default=openreview.DEFAULT_TIMEOUT_S, help="Per-request timeout in seconds.")
+    parser.add_argument("--retries", type=int, default=openreview.DEFAULT_RETRIES, help="Retries per page.")
+    return parser
+
+
+def _harvest_papercopilot_parser() -> argparse.ArgumentParser:
+    from embodied_learning.search import papercopilot
+
+    parser = argparse.ArgumentParser(description=papercopilot.__doc__)
+    parser.add_argument("--conf", "--conference", dest="conf", required=True,
+                        help="Conference id or papercopilot slug (iclr, cvpr, iccv, eccv, 3dv, iros, icra, ...).")
+    parser.add_argument("--year", required=True, help="Conference year, e.g. 2027.")
+    parser.add_argument("--track", default="main", help="Track key (default main).")
+    parser.add_argument("--mode", default="detail", help="load_paperlist mode (default detail: rows carry decision/rating/abstract).")
+    parser.add_argument("--raw-dir", required=True, help="Directory for per-batch JSON cache (resume from it).")
+    parser.add_argument("--output", help="Stitched CSV path (default: <raw-dir>/paperlist_rows.csv).")
+    parser.add_argument("--sleep-seconds", type=float, default=papercopilot.DEFAULT_SLEEP_S,
+                        help="Extra pause between live batch fetches (default 0; pacing is in rate-limit gate).")
+    parser.add_argument("--timeout", type=float, default=papercopilot.DEFAULT_TIMEOUT_S, help="Per-request timeout in seconds.")
+    parser.add_argument("--retries", type=int, default=papercopilot.DEFAULT_RETRIES, help="Retries per batch.")
+    return parser
 
 
 _LIB_MODULES = {
@@ -853,12 +942,24 @@ _LIB_MODULES = {
     "persona-context": "embodied_learning.search.persona",
     "persona-suggest": "embodied_learning.search.persona_suggest",
     "registry-titles": "embodied_learning.search.registry_titles",
+    "list-sources": "embodied_learning.sources",
+    "list-conferences": "embodied_learning.search.conferences",
+    "list-journals": "embodied_learning.search.journals",
+    "harvest-openalex": "embodied_learning.search.openalex",
+    "harvest-openreview": "embodied_learning.search.openreview",
+    "harvest-papercopilot": "embodied_learning.search.papercopilot",
 }
 _LIB_PARSERS = {
     "plan-cache": "_query_plan_cache_parser",
     "persona-context": "_persona_parser",
     "persona-suggest": "_persona_suggest_parser",
     "registry-titles": "_registry_titles_parser",
+    "list-sources": "_list_sources_parser",
+    "list-conferences": "_list_conferences_parser",
+    "list-journals": "_list_journals_parser",
+    "harvest-openalex": "_harvest_openalex_parser",
+    "harvest-openreview": "_harvest_openreview_parser",
+    "harvest-papercopilot": "_harvest_papercopilot_parser",
 }
 
 
@@ -866,7 +967,6 @@ def _lib_main(prog: str, argv: list[str]) -> int:
     """Dispatch to a library module's ``run(args)``; the flag table is ours."""
     import importlib
 
-    globals().update({m.split(".")[-1]: importlib.import_module(m) for m in set(_LIB_MODULES.values())})
     parser = globals()[_LIB_PARSERS[prog]]()
     parser.prog = prog
     args = parser.parse_args(argv)
@@ -890,6 +990,30 @@ def _registry_titles_main(argv: list[str]) -> int:
     return _lib_main("registry-titles", argv)
 
 
+def _list_sources_main(argv: list[str]) -> int:
+    return _lib_main("list-sources", argv)
+
+
+def _list_conferences_main(argv: list[str]) -> int:
+    return _lib_main("list-conferences", argv)
+
+
+def _list_journals_main(argv: list[str]) -> int:
+    return _lib_main("list-journals", argv)
+
+
+def _harvest_openalex_main(argv: list[str]) -> int:
+    return _lib_main("harvest-openalex", argv)
+
+
+def _harvest_openreview_main(argv: list[str]) -> int:
+    return _lib_main("harvest-openreview", argv)
+
+
+def _harvest_papercopilot_main(argv: list[str]) -> int:
+    return _lib_main("harvest-papercopilot", argv)
+
+
 _SUBCOMMANDS = {
     "build-query-plan": _build_query_plan_main,
     "build-snapshot-db": _build_snapshot_db_main,
@@ -908,6 +1032,12 @@ _SUBCOMMANDS = {
     "persona-context": _persona_context_main,
     "persona-suggest": _persona_suggest_main,
     "registry-titles": _registry_titles_main,
+    "list-sources": _list_sources_main,
+    "list-conferences": _list_conferences_main,
+    "list-journals": _list_journals_main,
+    "harvest-openalex": _harvest_openalex_main,
+    "harvest-openreview": _harvest_openreview_main,
+    "harvest-papercopilot": _harvest_papercopilot_main,
 }
 
 
