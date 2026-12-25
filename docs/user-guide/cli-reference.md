@@ -71,9 +71,19 @@ CI 的部署 workflow 走第一行——这正是 SEO/GEO 链路的入口，改�
 `expand-via-citations`, `build-candidate-registry`, `screen-candidates`, `select-candidates`,
 `assess-review-coverage`, `rank-influential-papers`, `rank-problem-relevance`,
 `parse-browser-candidates`, `harvest-curated-list`, `plan-cache`, `persona-context`,
-`persona-suggest`, `registry-titles`
+`persona-suggest`, `registry-titles`, `list-sources`, `list-conferences`, `list-journals`,
+`harvest-openreview`, `harvest-papercopilot`, `harvest-openalex`
 
 要点：
+
+- 数据源目录与会议清单抓取（OpenReview 词表扇出、papercopilot 批轮询）见 [docs/data-sources.md](../data-sources.md)。
+- `list-sources [--probe]` 打印外部数据源登记表（`--format json` 全字段，`--probe` 走限流闸门做一次连通性 GET）。
+- `list-conferences` 打印会议目录（`iclr / cvpr / iccv / eccv / 3dv / iros / icra / siggraph / siggraph-asia` 及各自 papercopilot slug、OpenReview invitation）。
+- `list-journals` 打印期刊目录（`tpami / ijcv / tog / ral / ...` 与 OpenAlex source id）；`harvest-openalex --journal tpami --from-date 2024-01-01 --to-date 2026-12-31 --output works.jsonl` 按页抓期刊论文与摘要。
+- `harvest-openreview`（`--invitation ...` 或 `--conference 3dv --year 2025`，加 `--use-vocabulary --output notes.jsonl`；
+  ICLR/CVPR/ICCV/ECCV/3DV 在 OpenReview 上——CVPR/ICCV/ECCV 在 `thecvf.com` 域，ICRA/IROS 不在）与
+  `harvest-papercopilot`（`--conf iclr --year 2027 --raw-dir ... --output ...csv`，`--conf` 可写 `--conference`，
+  支持 cvpr/iccv/eccv/3dv/iros/icra 等 papercopilot 会议）都可断点续跑。
 
 - planner 的 `start_date`/`end_date` 只是范围元数据；**实际日期过滤看 `search-arxiv --start-date/--end-date`**。
 - `search-arxiv --query-file` 只读 plan 顶层的 `queries`（`browser_fallback_queries` / `web_calibration_queries` 走别的通道）。
@@ -137,3 +147,4 @@ CI 的部署 workflow 走第一行——这正是 SEO/GEO 链路的入口，改�
 - AI 调用**只**走 `embodied_learning/harness/claude.py`；不要自己 `subprocess` 起 `claude`。
 - 共享文件的读-改-写走 `embodied_learning/atomicio.py` + `.locks/`；run 目录内产物无锁。
 - 慢通道默认关（S2 keyword 检索等），要快先用默认，要全显式 opt-in（如 `--with-s2`）。
+- **默认检索通道是 `search-arxiv`**（可用 `--metadata-snapshot` 离线快照）；S2 公共 API 长期 429/不可用，`search-semantic-scholar` 仅作为有 key 时的 opt-in 通道，不要作为默认依赖。

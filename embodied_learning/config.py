@@ -150,6 +150,19 @@ DEFAULT_INTERVALS: dict[str, float] = {
     # Decision-model (System One) traffic: 1200 req/min upstream, so a light
     # machine-wide spacing is plenty and keeps sibling runs from stampeding.
     "systemone": 0.25,
+    # OpenReview's notes/search: the 2026-12 ICLR harvest paced 14 calls/62s
+    # (~4.4s); deep offsets are slow anyway, 4s keeps the gate conservative.
+    "openreview": 4.0,
+    # papercopilot admin-ajax batch poll (the ICLR harvest slept 1.2s per batch).
+    "papercopilot": 1.5,
+    "github": 1.0,
+    "paperswithcode": 1.0,
+    # CVF Open Access (CVPR/ICCV accepted list + per-paper abstract pages).
+    "cvf": 1.0,
+    # OpenAlex journal works (page-paged; shared no-key daily budget).
+    "openalex": 1.0,
+    # SpringerLink article pages (abstract backfill for Springer journals).
+    "springer": 1.0,
 }
 
 # S2 request pacing passed to expand-via-citations (driver --sleep-seconds).

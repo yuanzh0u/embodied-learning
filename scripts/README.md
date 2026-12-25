@@ -143,6 +143,9 @@ catalog、wiki）由 launcher spawn 的 writer agent 完成，交互会话只做
 
 | 能力 | 状态 | 典型用法 |
 |---|---|---|
+| 外部数据源目录与连通性探测 | 已实现（2026-12-23） | `search.py list-sources [--format json] [--source <id>] [--probe]`；登记表在 `embodied_learning/sources.py`，`ratelimit.group_for_url` 按它解析限流组，详见 [docs/data-sources.md](../docs/data-sources.md) |
+| 会议清单抓取（OpenReview 投稿 / papercopilot 录用表） | 已实现（2026-12-23；多会议 2026-12-24） | `search.py list-conferences` 看会议目录（iclr / cvpr / iccv / eccv / 3dv / iros / icra）；OpenReview（iclr/cvpr/iccv/eccv/3dv；CVPR/ICCV/ECCV 在 thecvf.com 域）`search.py harvest-openreview --conference 3dv --year 2025 --use-vocabulary --output notes.jsonl`（term 扇出 + 双页头 + 断点续跑）；papercopilot（全部七会）`search.py harvest-papercopilot --conference cvpr --year 2026 --raw-dir <dir> --output <csv>`（admin-ajax 批轮询 + 批缓存续跑，按 forum/idx 合并）；产出是会议原始清单（候选），不入 `evidence/` |
+| 期刊与 SIGGRAPH 摘要抓取 | 已实现（2026-12-24） | `search.py list-journals` 看期刊目录（tpami/ijcv/tog/ral/tro/ijrr/tip/tits/pattern-recognition/autonomous-robots/isprs-jprs/t-ase）；`search.py harvest-openalex --journal tpami --from-date 2024-01-01 --to-date 2026-12-31 --output work/journals/tpami/works.jsonl`（OpenAlex page 分页 + 摘要倒排重建）；SIGGRAPH/SIGGRAPH Asia `papercopilot` 有录用列表（conf=siggraph/siggraphasia）但无摘要，回填由 `build_siggraph.py` 对 TOG works 补齐 |
 | 种子引文扩张 | 已实现 | launcher 传 `--seed-arxiv-ids`；或 `search.py expand-via-citations --seed-id <id> --direction both --output ...` |
 | 策展列表通道（awesome-list 整库收割） | 已实现（2026-09-18） | `search.py harvest-curated-list --repo <owner/repo> --resolve-db <snapshot.sqlite> --output harvest.json`（全库文本文件扫描；非 arXiv 条目先快照标题匹配、后 S2 退避解析）；launcher 传 `--external-candidates harvest.json` 跳过关键词检索；run.json 声明 `workflow_version: 1` + `selection_method: curated-list`（不走 coverage/饱和门） |
 | 引文图派生综述 | 已实现 | `search.py rank-influential-papers / rank-problem-relevance --extra-ids-file <ids.txt>` 选篇 + launcher 成稿；run.json 声明 `workflow_version: 1` + `selection_method` |

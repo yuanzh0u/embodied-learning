@@ -6,6 +6,8 @@ module-level helpers (query loading, retry/backoff, cache, response parsing).
 The CLI surface owns argument parsing and lives in the skill entry
 ``skills/embodied-ai-literature-hub/scripts/search_semantic_scholar.py``.
 
+Opt-in second channel (the default metadata-search backend is arXiv): the
+public S2 API has been rate-limited/unavailable (429) for long stretches.
 The zero-sleep metadata-search counterpart to ``embodied_learning/search/arxiv.py``:
 responses are cached to disk (shared with the citation-expansion library),
 queries run with a small inter-query interval (0.1s default) instead of

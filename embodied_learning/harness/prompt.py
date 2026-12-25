@@ -289,7 +289,7 @@ _WORKFLOW_BASE_SYSTEM_PROMPT = (
     "手工登记 catalog 表格、重建 wiki 快照并核对发布结果）已全部由系统机械化——"
     "一律跳过，更不要照着手动执行。"
     "\n\n【职责边界——固定流程已由系统完成】\n"
-    "查询规划、候选检索（Semantic Scholar + arXiv）、候选注册、筛选、覆盖度评估、"
+    "查询规划、候选检索（arXiv，可选 Semantic Scholar 通道）、候选注册、筛选、覆盖度评估、"
     "全文 HTML 抽取、论文深读（速记骨架+审计）与证据投影已由驱动脚本 run.py pipeline 一次性完成，"
     "运行现状用 python3 <scripts-root>/run.py status --run-dir <run-dir> 一次性读取："
     "漏斗数字、逐篇证据与 claim、References 作者/年份元数据、逐篇深读漏斗（held / deep-read-failed 及筛选命中词）、"
