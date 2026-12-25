@@ -395,6 +395,57 @@ class BuildResearchWikiTest(unittest.TestCase):
         manifest_item = manifest["topics"][0]
         self.assertEqual(manifest_item["default_version"], "keyan")
 
+    def test_survey_style_run_publishes_packet_as_keyan(self) -> None:
+        """style=survey runs publish review-packet.md as the keyan face
+        ("研究综述") — the packet is that scope's declared deliverable."""
+        evidence = self.root / "evidence"
+        run = evidence / "literature-review-测试综述-20261103"
+        run.mkdir(parents=True)
+        (run / "run.json").write_text(
+            json.dumps(
+                {
+                    "topic": "测试综述话题",
+                    "status": "settled",
+                    "style": "survey",
+                    "scope_note": "单一综述交付",
+                    "files": {"outputs": ["review-packet.md", "evidence-appendix.md"]},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (run / "review-packet.md").write_text(
+            "# 测试综述\n\n## 结论\n\n综述包正文，长度足够作为发布内容。\n",
+            encoding="utf-8",
+        )
+        (run / "evidence-appendix.md").write_text("# 证据附录\n", encoding="utf-8")
+
+        selected, _stats = wiki.discover_topics(evidence)
+        self.assertEqual(len(selected), 1)
+
+        manifest = wiki.build_snapshot(evidence, self.output)
+        topic = json.loads(
+            (self.output / "topics" / f"{manifest['topics'][0]['id']}.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(list(topic["versions"]), ["keyan"])
+        self.assertEqual(topic["available_versions"], ["keyan"])
+        self.assertEqual(topic["versions"]["keyan"]["style_label"], "研究综述")
+        self.assertEqual(topic["versions"]["keyan"]["source_file"], "review-packet.md")
+
+    def test_triplet_bundle_does_not_publish_packet_briefing(self) -> None:
+        """A full triplet run's review-packet.md is the briefing, not an article."""
+        run = self.source / "literature-review-full-bundle-20261103"
+        write_triplet(run)
+        (run / "review-packet.md").write_text("# 综述包\n\n简报正文。\n", encoding="utf-8")
+
+        manifest = wiki.build_snapshot(self.source, self.output)
+        topic = json.loads(
+            (self.output / "topics" / f"{manifest['topics'][0]['id']}.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(set(topic["versions"]), {"keyan", "zhihu", "xiaohongshu"})
+        for version in topic["versions"].values():
+            self.assertNotEqual(version["source_file"], "review-packet.md")
+
     def test_revisions_publish_as_ordered_version_keys(self) -> None:
         """Chat-driven revisions/<style>-vN.md become version keys of their own
         (keyan-v2), ordered after the base style, with revision/based_on/
@@ -712,6 +763,11 @@ class BuildResearchWikiTest(unittest.TestCase):
         self.assertIn("chatAvailable()", script)
         self.assertIn("getReader()", script)
         self.assertIn("function renderChatMarkdown(", script)
+        # Chat replies with GFM tables render as real HTML tables.
+        self.assertIn("function renderChatTable(", script)
+        self.assertIn("isChatTableSeparator", script)
+        self.assertIn('<div class="table-scroll"><table>', script)
+        self.assertIn(".chat-msg-assistant .markdown-body table", styles)
         # GitHub Pages has no local claude: the triggers must be hidden behind
         # the loopback-hostname guard, and no chat fetch may run there.
         self.assertIn('["localhost", "127.0.0.1", "::1"].includes(location.hostname)', script)
@@ -723,6 +779,35 @@ class BuildResearchWikiTest(unittest.TestCase):
         self.assertIn(".chat-panel.is-open", styles)
         self.assertIn(".chat-msg-user", styles)
         self.assertIn(".chat-msg-assistant", styles)
+
+    def test_chat_markdown_renders_gfm_tables(self) -> None:
+        """Run the real renderChatMarkdown (extracted from wiki.js) under node
+        so a table becomes <table> instead of a plain paragraph."""
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        script = (Path(__file__).resolve().parents[1] / "wiki" / "assets" / "wiki.js").read_text(encoding="utf-8")
+        start = script.index("  function renderChatTableRow(")
+        end = script.index("  function renderFinalAssistant(")
+        harness = (
+            "function escapeHtml(s){return String(s).replace(/&/g,'&amp;')"
+            ".replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');}\n"
+            + script[start:end]
+            + "\nprocess.stdout.write(renderChatMarkdown("
+            "'对比：\\n\\n| 方法 | 指标 |\\n| --- | :---: |\\n| A | **1.2** |\\n| B | 0.9 |\\n\\n结尾'));"
+        )
+        proc = subprocess.run([node, "-e", harness], capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        html = proc.stdout
+        self.assertIn('<div class="table-scroll"><table>', html)
+        self.assertIn("<th>方法</th><th>指标</th>", html)
+        self.assertIn("<td>A</td><td><strong>1.2</strong></td>", html)
+        self.assertIn("<td>B</td><td>0.9</td>", html)
+        self.assertNotIn("| --- |", html)
+        self.assertIn("<p>结尾</p>", html)
 
     def test_wiki_chat_pane_switcher_stays_clickable(self) -> None:
         """The three conversation panes (主题对话/论文对话/工作流) must be

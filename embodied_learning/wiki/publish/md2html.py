@@ -2,21 +2,24 @@
 
 渲染复用 wiki 的 Markdown 子集（``render_markdown``），CSS/JS 全内联、零外部
 依赖；视觉风格与 Wiki「导出 HTML」按钮（export-sheet）保持一致。输入支持单个
-md、多个 md、目录扫描（``--recursive`` 递归，``.`` 开头项始终跳过）。多页时产出
-单文件 bundle：目录抽屉默认隐藏、不占正文版面，抽屉内同一组件里放多 md 页切换
-与当前 md 的章节大纲；批内 ``.md`` 互链自动改写成页内锚点。
+md、多个 md、目录扫描（默认递归，``--no-recursive`` 限顶层，``.`` 开头项始终
+跳过）。多页时产出单文件 bundle：目录抽屉默认隐藏、不占正文版面，抽屉内同一组件
+里放按子目录分组的多 md 页切换与当前 md 的章节大纲；批内 ``.md`` 互链自动改写成
+页内锚点。每页原始 Markdown（含 frontmatter）另存为文末 JSON 数据岛
+（``id="md2html-sources"``），``wiki.py md2extract`` 可无损拆回 .md 树。
 """
 
 from __future__ import annotations
 
 import argparse
 import html
+import json
 import os
 import re
 import sys
 import webbrowser
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable, Sequence
 
 from embodied_learning.atomicio import atomic_write_text
@@ -40,6 +43,8 @@ KNOWN_LIMITATIONS = """\
   * 跨页链接改写成页锚点时丢弃 #fragment（页内锚点直达暂不支持）。
   * 跨页同名标题的 heading id 会重复，锚点解析当前页优先。
   * 渲染语义是 wiki 的 Markdown 子集（嵌套列表拍平为一层）。
+  * 内嵌源数据岛约让产物体积翻倍（md2extract 取回源文的代价）。
+  * --output 指向的输入文件会被排除，其源文不在数据岛里。
   * 超大集合产出单个大 HTML，属预期行为。"""
 
 
@@ -48,7 +53,9 @@ class Page:
     """一页成品：来源路径、页标题、页 slug（bundle 里的 article id）、HTML、章节表。
 
     ``toc`` 为 ``(level, anchor, label)`` 三元组（level ≤ 3），供目录抽屉的
-    章节大纲使用。
+    章节大纲使用。``rel_path`` 是相对批次共同基目录的 posix 路径（数据岛键、
+    导航分组依据）；``source`` 是 ``read_page`` 归一后的原始 Markdown（含
+    frontmatter），原样进数据岛供 ``md2extract`` 还原。
     """
 
     path: Path
@@ -56,6 +63,8 @@ class Page:
     slug: str
     html: str
     toc: tuple[tuple[int, str, str], ...] = ()
+    rel_path: str = ""
+    source: str = ""
 
 
 # ── 输入收集 ──────────────────────────────────────────────
@@ -82,14 +91,14 @@ def _scan_directory(root: Path, recursive: bool) -> list[Path]:
 def collect_inputs(
     inputs: Sequence[Path],
     *,
-    recursive: bool = False,
+    recursive: bool = True,
     output: Path | None = None,
 ) -> list[Path]:
     """把混合输入展开成去重保序的 Markdown 文件清单。
 
     - 显式文件必须存在且扩展名是 ``.md``/``.markdown``（坏输入整体失败，不静默跳过）。
     - 目录只收白名单扩展名文件，目录内按文件名排序，``.`` 开头项始终跳过；
-      空目录（收不到任何 md）报错。
+      默认递归子目录（``recursive=False`` 只扫顶层）；空目录报错。
     - 同一文件重复出现只保留首次；与 ``output`` 同路径的输入跳过（防输出自吞）。
     """
     resolved_output = output.resolve() if output is not None else None
@@ -158,6 +167,51 @@ def page_slug(title: str, used: set[str]) -> str:
         number += 1
     used.add(slug)
     return slug
+
+
+def source_base(paths: Sequence[Path]) -> Path:
+    """数据岛键的共同基目录：单文件=其父目录；其余=收集文件的 commonpath。
+
+    不设 cwd 回退——散树退化到锚（``/``）时键为去前导斜杠的全路径，确定且
+    仍能通过 ``mdextract`` 的键安全检查；cwd 基线反而会产出带 ``..`` 的键。
+    """
+    resolved = [item.resolve() for item in paths]
+    if len(resolved) == 1:
+        return resolved[0].parent
+    return Path(os.path.commonpath([str(item) for item in resolved]))
+
+
+def page_rel_path(base: Path, path: Path) -> str:
+    """页的 posix 相对路径（数据岛键、导航分组依据）；逃出基目录时回退裸文件名。"""
+    try:
+        return path.resolve().relative_to(base).as_posix()
+    except ValueError:
+        return path.resolve().name
+
+
+def sources_island(pages: Sequence[Page]) -> str:
+    """``<script type="application/json">`` 数据岛：``rel/path.md`` → 原始 md（含 frontmatter）。
+
+    ``<`` 转义成 ``\\u003c``，源文里的 ``</script>``/``<!--`` 无法截断数据岛；
+    无源页（``source`` 全空）返回空串——手拼页面不带岛。
+    """
+    payload = {page.rel_path: page.source for page in pages if page.source}
+    if not payload:
+        return ""
+    body = json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c")
+    return f'<script type="application/json" id="md2html-sources">{body}</script>'
+
+
+def _nav_groups(pages: Sequence[Page]) -> list[tuple[str, list[Page]]]:
+    """按 posix 相对父目录分组：根组在前，其余按 (深度, 名称) 排序；组内保持收集顺序。"""
+    buckets: dict[str, list[Page]] = {}
+    for page in pages:
+        parent = PurePosixPath(page.rel_path).parent.as_posix()
+        buckets.setdefault("" if parent == "." else parent, []).append(page)
+    root = buckets.pop("", [])
+    ordered: list[tuple[str, list[Page]]] = [("", root)] if root else []
+    ordered += sorted(buckets.items(), key=lambda item: (item[0].count("/") + 1, item[0]))
+    return ordered
 
 
 # ── 链接/图片 renderer（render_markdown 的 seam）────────────
@@ -304,6 +358,7 @@ def build_pages(paths: Sequence[Path], *, output_dir: Path | None = None) -> lis
     used = heading_ids | {"md2html-nav"}
     slugs = [page_slug(title, used) for _, _, title in records]
     batch = {path.resolve(): slug for (path, _, _), slug in zip(records, slugs)}
+    base = source_base(paths)
 
     single = len(records) == 1
     warned: set[tuple[str, str]] = set()
@@ -322,7 +377,17 @@ def build_pages(paths: Sequence[Path], *, output_dir: Path | None = None) -> lis
             (int(entry["level"]), str(entry["id"]), str(entry["label"]))
             for entry in result.toc
         )
-        pages.append(Page(path=path, title=title, slug=slug, html=result.html, toc=toc))
+        pages.append(
+            Page(
+                path=path,
+                title=title,
+                slug=slug,
+                html=result.html,
+                toc=toc,
+                rel_path=page_rel_path(base, path),
+                source=text,
+            )
+        )
     return pages
 
 
@@ -381,6 +446,7 @@ __NAV__<main class="md2html-pages">
 __ARTICLES__
 </main>
 __SCRIPT__
+__SOURCES__
 </body>
 </html>
 """
@@ -412,6 +478,10 @@ body { margin: 0; background: #f5f4f0; color: #252a27; font-family: Inter, ui-sa
 .md2html-nav a:hover { background: #e7e8e5; }
 .md2html-nav a.current { background: #e2ebe6; color: #244b40; font-weight: 600; }
 .md2html-nav a.md2html-nav-l3 { padding-left: 22px; font-size: 13px; color: #68706b; }
+.md2html-nav-dir { margin: 10px 0 2px; padding: 0 10px; color: #929893; font-size: 12px; letter-spacing: 0.04em; }
+.md2html-nav-dir[data-depth="1"] { padding-left: 22px; }
+.md2html-nav-dir[data-depth="2"] { padding-left: 34px; }
+.md2html-nav-dir[data-depth="3"] { padding-left: 46px; }
 .md2html-pages { max-width: 760px; margin: 0 auto; padding: 48px 24px 64px; }
 .md2html-page[hidden] { display: none; }
 .md2html-page h1, .md2html-page h2, .md2html-page h3, .md2html-page h4,
@@ -488,9 +558,10 @@ _SCRIPT = """\
 
 
 def _nav_component(pages: Sequence[Page]) -> tuple[str, str]:
-    """目录抽屉组件：多 md 页切换 + 当前页章节大纲同处一栏，返回 (开关, 抽屉)。
+    """目录抽屉组件：多 md 页切换（按子目录分组）+ 当前页章节大纲同处一栏。
 
     无页可切且无章节时返回空串（单页纯正文保持无 chrome）；抽屉默认 ``hidden``。
+    组标签是纯展示 chrome，路由 JS（data-page/data-outline）零改动。
     """
     multi = len(pages) > 1
     outlined = [page for page in pages if any(level >= 2 for level, _, _ in page.toc)]
@@ -498,13 +569,22 @@ def _nav_component(pages: Sequence[Page]) -> tuple[str, str]:
         return "", ""
     parts: list[str] = []
     if multi:
-        links = "\n".join(
-            f'<a href="#{html.escape(page.slug, quote=True)}" '
-            f'data-page="{html.escape(page.slug, quote=True)}">{html.escape(page.title)}</a>'
-            for page in pages
-        )
+        rows: list[str] = []
+        for directory, members in _nav_groups(pages):
+            depth = directory.count("/") + 1 if directory else 0
+            label = "根目录" if not directory else directory
+            rows.append(
+                f'<p class="md2html-nav-dir" data-depth="{depth}">{html.escape(label)}</p>'
+            )
+            rows.extend(
+                f'<a href="#{html.escape(page.slug, quote=True)}" '
+                f'data-page="{html.escape(page.slug, quote=True)}">{html.escape(page.title)}</a>'
+                for page in members
+            )
         parts.append(
-            f'<div class="md2html-nav-pages">\n<p class="md2html-nav-title">页面</p>\n{links}\n</div>'
+            '<div class="md2html-nav-pages">\n<p class="md2html-nav-title">页面</p>\n'
+            + "\n".join(rows)
+            + "\n</div>"
         )
     for index, page in enumerate(pages):
         entries = [(level, anchor, label) for level, anchor, label in page.toc if level >= 2]
@@ -532,9 +612,28 @@ def _nav_component(pages: Sequence[Page]) -> tuple[str, str]:
     return toggle, nav
 
 
-def render_document(pages: Sequence[Page], title: str) -> str:
-    """拼装最终 HTML。目录抽屉默认隐藏、不占正文版面；有抽屉才有路由脚本。
+_FILL = re.compile(
+    "|".join(
+        re.escape(token)
+        for token in (
+            "__TITLE__",
+            "__STYLE__",
+            "__TOGGLE__",
+            "__NAV__",
+            "__ARTICLES__",
+            "__SOURCES__",
+            "__SCRIPT__",
+        )
+    )
+)
 
+
+def render_document(pages: Sequence[Page], title: str) -> str:
+    """拼装最终 HTML。目录抽屉默认隐藏、不占正文版面；有抽屉才有路由脚本；
+    批次带源文时恒有 ``md2html-sources`` 数据岛（单文件也出，md2extract 可还原）。
+
+    占位符单遍填充——正文里出现 ``__STYLE__`` 等字面量不会被二次替换（链式
+    ``replace`` 曾把已填内容当模板再扫，属既有泄漏 bug，此处一并修复）。
     同样输入幂等产出同样字节（无时间戳、无随机量）。
     """
     toggle_html, nav_html = _nav_component(pages)
@@ -544,14 +643,16 @@ def render_document(pages: Sequence[Page], title: str) -> str:
         for index, page in enumerate(pages)
     )
     script_html = "" if not nav_html else f"<script>\n{_SCRIPT}</script>"
-    return (
-        _DOCUMENT_TEMPLATE.replace("__TITLE__", html.escape(title))
-        .replace("__STYLE__", _STYLE)
-        .replace("__TOGGLE__", toggle_html)
-        .replace("__NAV__", nav_html)
-        .replace("__ARTICLES__", articles)
-        .replace("__SCRIPT__", script_html)
-    )
+    filler = {
+        "__TITLE__": html.escape(title),
+        "__STYLE__": _STYLE,
+        "__TOGGLE__": toggle_html,
+        "__NAV__": nav_html,
+        "__ARTICLES__": articles,
+        "__SOURCES__": sources_island(pages),
+        "__SCRIPT__": script_html,
+    }
+    return _FILL.sub(lambda match: filler[match.group(0)], _DOCUMENT_TEMPLATE)
 
 
 # ── 编排 ──────────────────────────────────────────────────

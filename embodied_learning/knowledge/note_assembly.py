@@ -51,6 +51,7 @@ EVIDENCE_TYPES = {"method", "experiment", "dataset", "claim", "analysis"}
 from embodied_learning.atomicio import atomic_write_json  # noqa: E402
 from embodied_learning.utils.jsonio import load_json as _load_json  # noqa: E402
 from embodied_learning.knowledge import claim_support as auditor  # noqa: E402
+from embodied_learning.knowledge.pool import dir_name_for  # noqa: E402
 from embodied_learning.knowledge.claim_support import extraction_sections  # noqa: E402
 from embodied_learning.knowledge import paper_note as validator  # noqa: E402
 # paper_note.PAPER_TYPES is the validator's contract; assembly must accept
@@ -58,7 +59,18 @@ from embodied_learning.knowledge import paper_note as validator  # noqa: E402
 # dies at validate_note (2026-10-16: "analysis").
 PAPER_TYPES = validator.PAPER_TYPES
 from embodied_learning import locks  # noqa: E402
-from embodied_learning.harness.prompt import GENERAL_QUESTION
+from embodied_learning.harness.prompt import GENERAL_QUESTION, _first_json_object
+
+
+def _card_list(value: Any) -> list:
+    """Coerce skeleton cards to a list. Drifted agents emit {"C01": {...}} —
+    slicing that dict crashed assemble with "unhashable type: 'slice'"
+    (2026-11-03 MatrixCity, build-paper-note exit 1)."""
+    if isinstance(value, list):
+        return value
+    if isinstance(value, dict):
+        return [item for item in value.values() if isinstance(item, dict)]
+    return []
 
 
 def normalize(text: Any) -> str:
@@ -252,11 +264,48 @@ def card_figures(
     return picked
 
 
+def _pool_identity(pool_dir: Path, extraction: dict[str, Any], raw_id: str) -> dict[str, Any] | None:
+    """发表版身份（specs/001-evidence-apps §4.6）：池 meta.json / extraction 的
+    DOI 信息 → identity dict（id_type/key/venue/preprint_id/doi）；纯 arXiv
+    流程无 DOI 信息时返回 None，note 组装零变化（旧 note 逐位兼容）。"""
+
+    meta: dict[str, Any] = {}
+    meta_path = pool_dir / "meta.json"
+    if meta_path.is_file():
+        try:
+            loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                meta = loaded
+        except json.JSONDecodeError:
+            meta = {}
+    doi = str(meta.get("doi") or extraction.get("doi") or "")
+    if not doi and str(raw_id).startswith("10."):
+        doi = str(raw_id)
+    if not doi:
+        return None
+    key = str(meta.get("key") or doi)
+    return {
+        "id_type": "doi",
+        "key": key,
+        "venue": str(meta.get("venue") or ""),
+        "preprint_id": str(meta.get("preprint_id") or ""),
+        "doi": key,
+    }
+
+
 def assemble_note(
     skeleton: dict[str, Any], extraction: dict[str, Any], pool_dir: Path, *, max_cards: int = 4
 ) -> tuple[dict[str, Any], list[str]]:
     problems: list[str] = []
     arxiv_id = str(skeleton.get("arxiv_id") or extraction.get("paper_id") or pool_dir.name.removeprefix("arxiv-"))
+    identity = _pool_identity(pool_dir, extraction, arxiv_id)
+    # paper_id：identity.key 优先（DOI 论文），arxiv_id 兜底 —— 与
+    # claim_support.audit / evidence_projection 的比对口径一致（§4.6）。
+    paper_id = str((identity or {}).get("key") or arxiv_id)
+    if identity:
+        # 事件主键不再依赖 arxiv_id（AC-7）：arxiv_id 仅当确为 arXiv id 才写，
+        # 否则留空，孪生记录在 identity.preprint_id。
+        arxiv_id = ""
     paper_type = str(skeleton.get("paper_type") or "method")
     if paper_type not in PAPER_TYPES:
         problems.append(f"paper_type {paper_type!r} invalid, defaulting to method")
@@ -264,7 +313,7 @@ def assemble_note(
 
     sections_read: list[dict[str, str]] = []
     cards: list[dict[str, Any]] = []
-    raw_cards = (skeleton.get("cards") or [])[: max(1, max_cards)]
+    raw_cards = _card_list(skeleton.get("cards"))[: max(1, max_cards)]
     used_roles: set[str] = set()
     for index, raw in enumerate(raw_cards, start=1):
         claim = str(raw.get("claim") or "").strip()
@@ -412,7 +461,7 @@ def assemble_note(
                     title = best_title
         cards.append(
             {
-                "card_id": f"{arxiv_id}-C{index:02d}",
+                "card_id": f"{paper_id}-C{index:02d}",
                 "claim": claim,
                 "stance": stance,
                 "relation": str(raw.get("relation") or "支撑综述问题的对应分支。"),
@@ -442,21 +491,35 @@ def assemble_note(
                 }
             )
 
+    paper: dict[str, Any] = {
+        "arxiv_id": arxiv_id,
+        # pdf-text extractions carry no `title`; the paper title leads the
+        # full text, so fall back to its first non-empty line rather than
+        # emitting an empty title the validator rejects.
+        "title": str(
+            extraction.get("title")
+            or (auditor.extraction_text(extraction)[0].strip().splitlines() or [""])[0]
+        ).strip(),
+        "published": "",
+        "url": (
+            f"https://arxiv.org/abs/{arxiv_id}"
+            if arxiv_id
+            else (f"https://doi.org/{identity['key']}" if identity else "")
+        ),
+        "authors": skeleton.get("authors") or [f"{paper_id} authors (批量池化未逐人核对)"],
+    }
+    if identity:
+        # 发表版身份（§4.6）：只在 DOI 论文出现；纯 arXiv note 无此键（逐位兼容）。
+        paper["identity"] = {
+            "id_type": identity["id_type"],
+            "key": identity["key"],
+            "venue": identity["venue"],
+            "preprint_id": identity["preprint_id"],
+            "doi": identity["doi"],
+        }
     note = {
         "schema_version": 1,
-        "paper": {
-            "arxiv_id": arxiv_id,
-            # pdf-text extractions carry no `title`; the paper title leads the
-            # full text, so fall back to its first non-empty line rather than
-            # emitting an empty title the validator rejects.
-            "title": str(
-                extraction.get("title")
-                or (auditor.extraction_text(extraction)[0].strip().splitlines() or [""])[0]
-            ).strip(),
-            "published": "",
-            "url": f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id else "",
-            "authors": skeleton.get("authors") or [f"{arxiv_id} authors (批量池化未逐人核对)"],
-        },
+        "paper": paper,
         "review": {
             "question": GENERAL_QUESTION,
             "topic_ids": TOPIC_IDS,
@@ -558,7 +621,9 @@ def run(args: argparse.Namespace) -> int:
     pool_root = Path(args.pool_root).expanduser()
     if pool_root.name != "pool":
         pool_root = pool_root / "pool"
-    pool_dir = pool_root / f"arxiv-{args.arxiv_id}"
+    # 池目录按 id 形态解析（arXiv id → arxiv-<id>，DOI → doi-<urlquoted>，
+    # specs/001-evidence-apps AC-7）；两处都不在则报原错误。
+    pool_dir = pool_root / dir_name_for(args.arxiv_id)
     extraction_path = pool_dir / "extraction.json"
     if not extraction_path.is_file():
         print(f"extraction not pooled for {args.arxiv_id}: {extraction_path}", file=sys.stderr)
@@ -570,17 +635,13 @@ def run(args: argparse.Namespace) -> int:
         if args.skeleton
         else sys.stdin.read()
     )
-    match = re.search(r"\{.*\}", raw_text, re.DOTALL)
-    if not match:
-        print("skeleton must contain one JSON object", file=sys.stderr)
+    match = _first_json_object(raw_text)
+    if not isinstance(match, dict):
+        print("skeleton must contain one parseable JSON object", file=sys.stderr)
         return 1
-    try:
-        skeleton = json.loads(match.group(0))
-    except json.JSONDecodeError as exc:
-        print(f"skeleton JSON invalid: {exc}", file=sys.stderr)
-        return 1
+    skeleton = match
 
-    skeleton["cards"] = (skeleton.get("cards") or [])[: max(1, args.max_cards)]
+    skeleton["cards"] = _card_list(skeleton.get("cards"))[: max(1, args.max_cards)]
     note, problems = assemble_note(skeleton, extraction, pool_dir, max_cards=args.max_cards)
     errors, warnings = validator.validate_note(note)
     # Serialize the note triple-write: two runs deep-reading the same paper

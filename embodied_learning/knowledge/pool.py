@@ -57,6 +57,10 @@ def paper_identity(extraction: dict[str, Any], metadata: dict[str, Any] | None) 
     paper = meta.get("paper") if isinstance(meta.get("paper"), dict) else meta
     arxiv_id = str(paper.get("arxiv_id") or paper.get("paper_id") or extraction.get("paper_id") or "")
     arxiv_id = re.sub(r"v\d+$", "", arxiv_id.rsplit("/", 1)[-1].removesuffix(".pdf"))
+    # Non-arXiv sources (AC-7) label extractions with URL tails; a pool key must
+    # be a real arXiv id shape or the DOI fallback decides.
+    if arxiv_id and not re.fullmatch(r"\d{4}\.\d{4,5}|\d{7}", arxiv_id):
+        arxiv_id = ""
     doi = str(paper.get("doi") or extraction.get("doi") or "")
     if arxiv_id:
         id_type, key = "arxiv", arxiv_id
@@ -68,13 +72,26 @@ def paper_identity(extraction: dict[str, Any], metadata: dict[str, Any] | None) 
     return {
         "id_type": id_type,
         "key": key,
-        "dir_name": f"{id_type}-{urllib.parse.quote(key, safe='')}" if id_type == "doi" else f"arxiv-{key}",
+        "dir_name": dir_name_for(key),
         "arxiv_id": arxiv_id,
         "doi": doi,
+        # 发表版权威字段（specs/001-evidence-apps §4.6）：有则透传进 meta.json，
+        # 供 note 组装钉住 paper.identity；缺省空串，旧调用零影响。
+        "venue": str(paper.get("venue") or ""),
+        "preprint_id": str(paper.get("preprint_id") or ""),
         "title": title,
         "published": str(paper.get("published") or ""),
         "authors": paper.get("authors") if isinstance(paper.get("authors"), list) else [],
     }
+
+
+def dir_name_for(paper_id: str) -> str:
+    """Pool dir name for a bare paper id — arXiv id → ``arxiv-<id>``,
+    DOI (``10.`` prefix) → ``doi-<urlquoted>``（specs/001-evidence-apps AC-7）。"""
+    key = str(paper_id or "")
+    if key.startswith("10."):
+        return f"doi-{urllib.parse.quote(key, safe='')}"
+    return f"arxiv-{key}"
 
 
 def pool_dir(pool_root: str) -> Path:

@@ -387,7 +387,8 @@ def _extract_content_parser() -> argparse.ArgumentParser:
         "paper_id_pos", nargs="?",
         help=argparse.SUPPRESS)  # shortcut: leading bare arXiv ID
     parser.add_argument("--paper-id",
-                        help="arXiv ID (with or without version).")
+                        help="arXiv ID (with or without version); optional when "
+                             "--html-url/--pdf-url/--pdf-file names the source.")
     parser.add_argument(
         "--terms",
         help="Comma-separated topic terms (optional for casual reading).")
@@ -478,12 +479,22 @@ def _extract_content_parse_args(argv: list[str] | None = None) -> argparse.Names
     args = parser.parse_args(argv)
     if args.paper_id_pos and not args.paper_id:
         args.paper_id = args.paper_id_pos
-    if not args.paper_id:
+    # URL/file sources are the non-arXiv lane (specs/001-evidence-apps AC-7):
+    # --html-url/--pdf-url/--pdf-file stand on their own and the paper identity
+    # arrives later from pool-add --metadata; an arXiv lane still needs an ID.
+    if not args.paper_id and not (args.html_url or args.pdf_url or args.pdf_file):
         parser.error("Provide an arXiv ID, e.g. extract_arxiv 2403.12550")
     from embodied_learning.fetch.chain import normalize_id  # noqa: E402
-    paper_id = normalize_id(args.paper_id)
+    args.paper_id = normalize_id(args.paper_id) if args.paper_id else ""
+    paper_id = args.paper_id
     if args.output is None and sys.stdout.isatty():
+        if not paper_id:
+            parser.error("--output is required when the source has no paper ID")
         args.output = f"{DEFAULT_OUTPUT_DIR}/{paper_id}.md"  # interactive default
+    if args.output and not paper_id:
+        out = Path(args.output).expanduser()
+        if str(args.output).endswith("/") or out.is_dir():
+            parser.error("a file --output is required when the source has no paper ID")
     args.output = resolve_output_path(args.output, paper_id)
     return args
 

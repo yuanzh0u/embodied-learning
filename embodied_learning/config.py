@@ -145,6 +145,15 @@ TRANSIENT_HTTP_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
 DEFAULT_INTERVALS: dict[str, float] = {
     "arxiv": 3.0,
     "semanticscholar": 1.0,
+    # Identity-resolution traffic (specs/001-evidence-apps): DBLP asks for
+    # <1 req/s politeness; CVF open-access hosting tolerates bursts but we
+    # keep sibling runs from stampeding it.
+    "dblp": 1.0,
+    "cvf": 1.0,
+    # Crossref/OpenAlex are the reliable identity authorities in the field
+    # (DBLP bot-walled, S2 anonymous pool 429s); both tolerate ~1 req/s.
+    "crossref": 1.0,
+    "openalex": 1.0,
     "arxiv2md": 2.0,
     "mymemory": 1.0,
     # Decision-model (System One) traffic: 1200 req/min upstream, so a light
@@ -155,14 +164,18 @@ DEFAULT_INTERVALS: dict[str, float] = {
     "openreview": 4.0,
     # papercopilot admin-ajax batch poll (the ICLR harvest slept 1.2s per batch).
     "papercopilot": 1.5,
-    "github": 1.0,
     "paperswithcode": 1.0,
-    # CVF Open Access (CVPR/ICCV accepted list + per-paper abstract pages).
-    "cvf": 1.0,
-    # OpenAlex journal works (page-paged; shared no-key daily budget).
-    "openalex": 1.0,
     # SpringerLink article pages (abstract backfill for Springer journals).
     "springer": 1.0,
+    # Industry-intel source families (specs/003): each family has its own
+    # pacing group so one slow site cannot stall the rest.
+    "github": 1.0,
+    "sec": 0.2,
+    "crunchbase": 2.0,
+    "patents": 1.0,
+    "industry_site": 1.0,
+    "app_store": 1.0,
+    "dmxapi": 0.3,
 }
 
 # S2 request pacing passed to expand-via-citations (driver --sleep-seconds).
@@ -362,6 +375,30 @@ BATCH_MAX_IDS: int = 500
 PAGE_SIZE: int = 100
 DEFAULT_MAX_QUERIES: int = 50
 
+# ---- influence ranking (rank-influential-papers) ----------------------------
+# Citation sub-score under the default "cohort" model: same-year velocity
+# percentile weighted against pool-relative log velocity. The pure-log model
+# (``--citation-model log``) is the pre-2026 formula, kept for A/B comparison.
+INFLUENCE_CITATION_COHORT_W: float = 0.6
+# Under a year old the division would explode (a first-day citation reads as
+# 365/yr); 0.10yr is the floor on age, not a cap on velocity.
+INFLUENCE_MIN_AGE_YEARS: float = 0.10
+# Link strength tiers for the ``abstract`` code source, strongest first. The
+# tier regexes live in influence.py; only the ordering and scores live here,
+# because tests and the rubric both read these numbers.
+INFLUENCE_CODE_TIERS: tuple[tuple[str, float], ...] = (
+    ("repo", 1.00),
+    ("page", 0.92),
+    ("url", 0.80),
+    ("verbal", 0.45),
+    ("missing", 0.50),
+)
+# One /paper/batch chunk is one network leg; retrying inside it (not per
+# request — http.py already caps that at MAX_RETRIES) keeps a flaky chunk from
+# sinking the whole enrichment pass.
+INFLUENCE_BATCH_CHUNK_RETRIES: int = 3
+INFLUENCE_BATCH_CHUNK_SLEEP_S: float = 5.0
+
 # ---- writing budgets and caps -----------------------------------------------
 
 FORMAL_SOURCE_THRESHOLD: int = 5
@@ -406,3 +443,198 @@ PROGRESS_EVERY: float = 10.0
 DEFAULT_WAIT: float = 120.0
 DEFAULT_STALE: float = 900.0
 DEFAULT_POLL: float = 1.0
+
+# ---- paper identity resolution (specs/001-evidence-apps D1) ------------------
+# Cross-database agreement for a reference → published-version identity + arXiv
+# preprint twin. The three-tuple match thresholds are deliberately strict
+# (宁缺毋滥): below threshold the verdict is `ambiguous`, never a silent pick.
+# Tuned by the threshold grid A/B in specs/001-evidence-apps phase 1.3.
+IDENTITY_TITLE_SIM_THRESHOLD: float = 0.92
+# Evidence-event ↔ identity title match (writing_desk.events_for_identity):
+# looser than the identity threshold — an event's paper title is a second
+# opinion after the ID keys already failed, so a near-miss still counts.
+EVENT_TITLE_SIM_THRESHOLD: float = 0.9
+IDENTITY_AUTHOR_OVERLAP_THRESHOLD: float = 0.6
+IDENTITY_YEAR_TOLERANCE: int = 1
+# Distinct sources (dblp / s2 / arxiv) that must agree before a title-based
+# resolution counts as `resolved`. A literal persistent ID (arXiv id, DOI)
+# confirmed by one authoritative lookup resolves on its own (AC-1 requires
+# 12/12 for the literal-arXiv refs) and the agreement rule only governs
+# identity *inference* from bare bib text.
+IDENTITY_MIN_SOURCES: int = 2
+# Per-source candidate cap fed to the matcher (DBLP h=, S2 limit=).
+IDENTITY_CANDIDATES_PER_SOURCE: int = 5
+IDENTITY_QUERY_TIMEOUT_S: float = 20.0
+
+# ---- citation verification verdicts (specs/001-evidence-apps D3) -------------
+# Three separate vocabularies, never merged: existence verdicts map from
+# identity resolution, fidelity verdicts come only from the two-tier
+# attribution check, and stance/confidence keep their own vocab elsewhere.
+EXISTENCE_VERDICTS: tuple[str, ...] = (
+    "resolved-arxiv",
+    "resolved-doi",
+    "resolved-title",
+    "ambiguous",
+    "unresolved",
+)
+FIDELITY_VERDICTS: tuple[str, ...] = (
+    "supported",
+    "overstated",
+    "contradicted",
+    "not-found",
+    "unverifiable",
+)
+# Program-two (paper_writing_desk) vocabularies — same contract as the two above.
+VALIDITY_STATES: tuple[str, ...] = ("valid", "missing", "unsupported")
+PROSE_LEVELS: tuple[str, ...] = ("ok", "warning", "error")
+# Identity-layer display vocabulary (paper_identity / paper_note); kept apart
+# from the fidelity/stance vocabularies (D3 keeps them apart).
+ID_TYPES: tuple[str, ...] = ("arxiv", "doi", "dblp", "unresolved")
+RESOLUTIONS: tuple[str, ...] = ("resolved", "ambiguous", "unresolved")
+# Fidelity batch quota (citation contexts per paper) and Tier A / Tier B sizes.
+FIDELITY_DEFAULT_LIMIT: int = 10
+FIDELITY_TOPK_PASSAGES: int = 5
+# Deterministic pre-screen visibility gate: how much of a citing sentence's
+# numeric/entity token set must be visible in the cited full text (claim_support
+# reuses the same ratio for quote acceptance).
+FIDELITY_TOKEN_VISIBLE_RATIO: float = 0.34
+FIDELITY_FETCH_TIMEOUT_S: float = 45.0
+# One-shot `claude -p` budget for a single fidelity judgment (program one's
+# Tier B); a judgment is one prompt + one completion, so this is headroom over
+# spawn overhead, not a reading budget.
+FIDELITY_LLM_TIMEOUT_S: float = 900.0
+# One-shot `claude -p` budget for a single evidence↔prose wording-drift verdict
+# (paper_writing_desk AC-5). The prompt is tiny (claim + quote + one sentence),
+# so this is spawn-overhead headroom, not a reading budget.
+PROSE_CONSISTENCY_TIMEOUT_S: float = 300.0
+
+# ---- industry intel (specs/003-industry-intel) ------------------------------
+# Multi-source industry / competitive research pipeline. Vocabulary and knobs
+# are kept apart from the paper-review contract: the latter's stance/confidence
+# and arXiv-only floors must not be reused here (D1/D3, spec 设计约束 1).
+
+# Coverage floors / benchmark targets per profile. `demo` mirrors the
+# 2026-12-22 Kimi K3.2 Flash public demo scale; these are targets, never caps.
+INDUSTRY_PROFILES: dict[str, dict[str, int]] = {
+    "rapid": {"companies": 20, "links": 60},
+    "scoping": {"companies": 100, "links": 300},
+    "systematic": {"companies": 300, "links": 900},
+    "demo": {"companies": 2126, "links": 11495},
+}
+
+INDUSTRY_SOURCE_FAMILIES: int = 18
+INDUSTRY_CONFIDENCE: tuple[str, ...] = ("direct", "corroborated", "reported", "inference")
+INDUSTRY_FACT_STATUSES: tuple[str, ...] = ("accepted", "conflicting", "rejected", "superseded")
+INDUSTRY_SOURCE_STATUSES: tuple[str, ...] = (
+    "ok", "partial", "blocked", "needs_key", "unreachable", "not_attempted",
+)
+
+# A numeric/financial/funding/sales fact needs at least one Tier A or B source;
+# Tier C can only carry non-numeric events (as `reported`); Tier D is discovery
+# calibration and never supports an accepted fact on its own.
+INDUSTRY_NUMERIC_FACT_TYPES: frozenset[str] = frozenset({
+    "funding_round", "valuation", "total_funding", "revenue",
+    "sales_orders", "employees", "patents_count",
+})
+INDUSTRY_QUOTE_TOKEN_RATIO: float = 0.8
+
+INDUSTRY_COLLECT_WORKERS: int = 2
+INDUSTRY_COLLECT_TIMEOUT_S: float = 20.0
+INDUSTRY_COLLECT_RETRIES: int = 2
+INDUSTRY_SNAPSHOT_MAX_BYTES: int = 2_000_000
+INDUSTRY_FACT_BATCH_SIZE: int = 20
+INDUSTRY_FACT_AGENT_TIMEOUT_S: float = 300.0
+INDUSTRY_WEB_AGENT_TIMEOUT_S: float = 240.0
+INDUSTRY_WRITER_TIMEOUT_S: float = 900.0
+INDUSTRY_WRITER_RETRIES: int = 2
+INDUSTRY_DISCOVERY_PAGES: dict[str, int] = {"rapid": 8, "scoping": 16, "systematic": 24, "demo": 60}
+INDUSTRY_DISCOVERY_QUERIES: dict[str, int] = {"rapid": 4, "scoping": 8, "systematic": 14, "demo": 30}
+INDUSTRY_PLAN_LIMITS: dict[str, int] = {"rapid": 8, "scoping": 12, "systematic": 16, "demo": 24}
+INDUSTRY_INDEX_COMPANIES: dict[str, int] = {"rapid": 150, "scoping": 2500, "systematic": 4000, "demo": 6000}
+INDUSTRY_INDEX_RESULTS_PER_COMPANY: dict[str, int] = {"rapid": 8, "scoping": 10, "systematic": 10, "demo": 10}
+
+# Secondary coverage floors by profile (geographies / chain segments / fact types).
+INDUSTRY_SECONDARY_TARGETS: dict[str, dict[str, int]] = {
+    "rapid": {"geographies": 2, "segments": 2, "fact_types": 2},
+    "scoping": {"geographies": 3, "segments": 4, "fact_types": 3},
+    "systematic": {"geographies": 5, "segments": 6, "fact_types": 5},
+    "demo": {"geographies": 10, "segments": 10, "fact_types": 8},
+}
+
+# ---- industry-intel dedicated search / fetch tool channel --------------------
+# Gateway-hosted web search + page fetch (DMXAPI DeepSeek tools). Preferred over
+# the slow headless-agent WebSearch fallback when a key is present.
+INDUSTRY_TOOL_BASE_URL: str = "https://www.dmxapi.cn/v1/tools"
+INDUSTRY_TOOL_API_KEY_ENVS: tuple[str, ...] = ("DMXAPI_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+INDUSTRY_TOOL_SEARCH_TIMEOUT_S: float = 30.0
+INDUSTRY_TOOL_FETCH_TIMEOUT_S: float = 60.0
+
+# ---- industry-intel WeChat media channel ------------------------------------
+# Official-account media watchlist for the industry_media family. WeChat has no
+# public article-search API; queries go through the gateway search tool with
+# `site:mp.weixin.qq.com <account> <topic>` and full article text is persisted
+# as Markdown (Tier C media evidence).
+INDUSTRY_WECHAT_SITE: str = "site:mp.weixin.qq.com"
+INDUSTRY_WECHAT_ACCOUNTS: tuple[str, ...] = (
+    "机器之心", "量子位", "新智元", "智东西", "雷峰网",
+    "机器人大讲堂", "高工机器人", "中国机器人网", "具身智能之心", "人形机器人联盟",
+    "36氪", "36氪研究院", "投中网", "融中财经", "甲子光年", "晚点LatePost",
+    "财联社", "科创板日报", "中国信通院",
+)
+INDUSTRY_WECHAT_TOPICS: tuple[str, ...] = ("具身智能", "人形机器人", "机器人 融资", "机器人 量产 落地")
+INDUSTRY_WECHAT_DAYS: int = 365
+INDUSTRY_WECHAT_RESULTS_PER_QUERY: int = 20
+INDUSTRY_WECHAT_MIN_CONTENT_CHARS: int = 200
+# Gateway tool pricing (CNY per successful call; search/fetch same price).
+INDUSTRY_TOOL_PRICE_CNY: float = 0.005
+
+# ---- industry-intel foreign media channel ------------------------------------
+# English-language robotics/tech outlets swept with `site:<domain> <topic>`.
+INDUSTRY_FOREIGN_MEDIA: tuple[tuple[str, str], ...] = (
+    ("The Robot Report", "therobotreport.com"),
+    ("IEEE Spectrum", "spectrum.ieee.org"),
+    ("TechCrunch", "techcrunch.com"),
+    ("Reuters", "reuters.com"),
+    ("The Verge", "theverge.com"),
+    ("Robotics & Automation News", "roboticsandautomationnews.com"),
+    ("Robotics 24/7", "robotics247.com"),
+    ("VentureBeat", "venturebeat.com"),
+    ("Sifted", "sifted.eu"),
+    ("Axios", "axios.com"),
+    ("Business Insider", "businessinsider.com"),
+    ("Financial Times", "ft.com"),
+    ("EE Times", "eetimes.com"),
+    ("Design News", "designnews.com"),
+    ("Automation World", "automationworld.com"),
+)
+INDUSTRY_FOREIGN_TOPICS: tuple[str, ...] = (
+    "embodied AI", "humanoid robot", "robot funding", "robotics deployment",
+)
+INDUSTRY_FOREIGN_DAYS: int = 365
+INDUSTRY_FOREIGN_RESULTS_PER_QUERY: int = 20
+INDUSTRY_FOREIGN_MIN_CONTENT_CHARS: int = 200
+
+# ---- industry-intel Japan / Korea media channel ------------------------------
+INDUSTRY_JP_MEDIA: tuple[tuple[str, str], ...] = (
+    ("ロボットスタート", "robotstart.info"),
+    ("Robot Watch", "robot.watch.impress.co.jp"),
+    ("マイナビニュース", "news.mynavi.jp"),
+    ("ITmedia", "itmedia.co.jp"),
+    ("日経Robotics", "nikkei.com"),
+    ("日本ロボット工業会", "jara.jp"),
+)
+INDUSTRY_KR_MEDIA: tuple[tuple[str, str], ...] = (
+    ("로봇신문", "irobotnews.com"),
+    ("전자신문", "etnews.com"),
+    ("ZDNet Korea", "zdnet.co.kr"),
+    ("AI타임스", "aitimes.com"),
+    ("조선비즈", "biz.chosun.com"),
+    ("한국경제", "hankyung.com"),
+    ("매일경제", "mk.co.kr"),
+    ("디지털타임스", "dt.co.kr"),
+)
+INDUSTRY_JP_TOPICS: tuple[str, ...] = ("ヒューマノイドロボット", "ロボット 資金調達", "ロボット 量産")
+INDUSTRY_KR_TOPICS: tuple[str, ...] = ("휴머노이드 로봇", "로봇 투자 유치", "로봇 상용화")
+INDUSTRY_JPKR_DAYS: int = 365
+INDUSTRY_JPKR_RESULTS_PER_QUERY: int = 20
+INDUSTRY_JPKR_MIN_CONTENT_CHARS: int = 200

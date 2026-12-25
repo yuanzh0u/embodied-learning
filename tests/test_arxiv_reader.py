@@ -107,6 +107,22 @@ class BuildDocumentTest(unittest.TestCase):
     def test_empty_article_returns_none(self):
         self.assertIsNone(reader.build_document("2402.10329", "<html><body></body></html>", base_url=self.base))
 
+    def test_body_fallback_strips_site_header_and_logo(self):
+        raw = (
+            "<html><body>"
+            '<header class="arxiv-html-header"><img alt="arXiv logo" src="/static/logo.svg">'
+            '<nav class="html-header-nav"><a href="/">home</a></nav></header>'
+            '<div class="ds-announcement">arXiv news</div>'
+            "<p>article body</p>"
+            "</body></html>"
+        )
+        doc = reader.build_document("2402.10329", raw, base_url=self.base)
+        self.assertIsNotNone(doc)
+        self.assertIn("article body", doc)
+        self.assertNotIn("arxiv-html-header", doc)
+        self.assertNotIn("arXiv logo", doc)
+        self.assertNotIn("html-header-nav", doc)
+
 
 class FetchPaperTest(unittest.TestCase):
     def setUp(self):

@@ -11,6 +11,7 @@ are their own review.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -21,8 +22,8 @@ from embodied_learning.utils.layout import resolve_pipeline_layout
 # ---- deep-read skeleton (paper-reader stage) ---------------------------------
 
 SKELETON_PROMPT = """深读论文 {id}。输入（本地文件，直接 Read）：
-{pool_root}/arxiv-{id}/paper.md（全文）
-{pool_root}/arxiv-{id}/extraction.json（看 sections 列表定位，另看 figures/tables 清单——
+{pool_root}/{pool_dir}/paper.md（全文）
+{pool_root}/{pool_dir}/extraction.json（看 sections 列表定位，另看 figures/tables 清单——
 每条含 id/题注/所在节，图带 image_url）
 
 任务：通读后输出速记骨架（只输出一个 JSON 对象，不要写文件不要跑命令）：
@@ -42,14 +43,20 @@ SKELETON_PROMPT = """深读论文 {id}。输入（本地文件，直接 Read）�
       "quantitative": {{"metric": "英文 token", "value_or_direction": "英文 token", "comparator": "英文 token"}} 或 false}}
   ]
 }}
-cards ≤4；quantitative 三个字段必须用论文原文英文 token，禁止中文；无可靠定量就 false。
+cards 1–4 张，至少 1 张（零证据卡的深读无效，会被判失败重试）；quantitative 三个字段必须用论文原文英文 token，禁止中文；无可靠定量就 false。
 figure_id/table_id 只从 extraction.json 的 figures/tables 清单里选，必须与某条主张直接相关
 （方法流程图、系统结构图、数据采集/对比图优先；Abstract 区的 teaser 和纯 logo 不选）；
 最多 2 张/篇，宁缺毋滥；id 只抄清单里的原值，不要编造。"""
 
 
-def build_skeleton_prompt(paper_id: str, pool_root: Path) -> str:
-    return SKELETON_PROMPT.format(id=paper_id, pool_root=str(pool_root))
+def build_skeleton_prompt(paper_id: str, pool_root: Path, *, pool_dir_name: str) -> str:
+    # pool_dir_name is required: pool naming lives with the pool (dir_name_for),
+    # and an arxiv-<id> fallback here would silently misname DOI entries (AC-7).
+    return SKELETON_PROMPT.format(
+        id=paper_id,
+        pool_root=str(pool_root),
+        pool_dir=pool_dir_name,
+    )
 
 
 def pool_root_for(kb_root: str | Path) -> Path:
@@ -60,16 +67,136 @@ def pool_root_for(kb_root: str | Path) -> Path:
 
 def read_skeleton_output(raw: str) -> dict | None:
     import json
-    import re
 
-    match = re.search(r"\{.*\}", raw, re.DOTALL)
-    if not match:
+    payload = _first_json_object(raw)
+    if not isinstance(payload, dict):
         return None
-    try:
-        payload = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return None
-    return payload if isinstance(payload, dict) and payload.get("cards") is not None else None
+    payload = _normalize_skeleton_payload(payload)
+    return payload if payload.get("cards") is not None else None
+
+
+def _first_json_balanced(raw: str, opener: str, closer: str):
+    """Extract the first balanced JSON value delimited by opener/closer.
+
+    Greedy regexes break on fenced output whose tail carries stray braces
+    (2026-11-03 MatrixCity deep read); balanced scanning with string/escape
+    tracking stops at the value's own closing delimiter."""
+    import json
+
+    start = -1
+    while True:
+        start = raw.find(opener, start + 1)
+        if start < 0:
+            return None
+        depth = 0
+        in_string = False
+        escape = False
+        for index in range(start, len(raw)):
+            ch = raw[index]
+            if in_string:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_string = False
+            elif ch == '"':
+                in_string = True
+            elif ch == opener:
+                depth += 1
+            elif ch == closer:
+                depth -= 1
+                if depth == 0:
+                    try:
+                        return json.loads(raw[start : index + 1])
+                    except json.JSONDecodeError:
+                        break  # balanced but not JSON; try the next opener
+
+
+def _first_json_object(raw: str):
+    return _first_json_balanced(raw, "{", "}")
+
+_SKELETON_TOP_ALIASES = {
+    "paper_id": "arxiv_id",
+    "paperId": "arxiv_id",
+    "relevance": "relevance_reason",
+    "question": "research_question",
+    "research_q": "research_question",
+    "type": "paper_type",
+    "summary": "method_summary",
+    "key_findings": "findings",
+    "boundary": "transfer_boundary",
+    "boundaries": "transfer_boundary",
+    "transfer": "transfer_boundary",
+}
+
+_SKELETON_CARD_ALIASES = {
+    "statement": "claim",
+    "claim_text": "claim",
+    "point": "claim",
+    "evidence": "quote",
+    "quote_text": "quote",
+    "context": "quote",
+    "verbatim": "quote",
+    "section": "locator_hint",
+    "locator": "locator_hint",
+    "evidence_kind": "evidence_type",
+    "quant": "quantitative",
+}
+
+_SKELETON_CARD_LIST_KEYS = ("cards", "claims", "key_claims", "evidence_cards")
+
+
+def _normalize_skeleton_payload(payload: dict) -> dict:
+    """Rename common schema drifts onto the SKELETON_PROMPT contract names.
+
+    Renames only — a renamed field keeps its value. A list of bare claim
+    strings is NOT converted to cards: a card without a verbatim quote must
+    fail parsing rather than enter the evidence set without provenance."""
+    out = dict(payload)
+    for alias, canonical in _SKELETON_TOP_ALIASES.items():
+        if alias not in out:
+            continue
+        value = out.pop(alias)
+        if not out.get(canonical):
+            out[canonical] = value
+    method = out.get("method")
+    if isinstance(method, str) and not out.get("method_summary"):
+        out["method_summary"] = method
+        out.pop("method", None)
+    elif isinstance(method, dict) and not out.get("method_summary"):
+        summary = method.get("summary")
+        if isinstance(summary, str) and summary.strip():
+            out["method_summary"] = summary
+        out.pop("method", None)
+    cards_value = None
+    for key in _SKELETON_CARD_LIST_KEYS:
+        value = out.get(key)
+        if isinstance(value, dict):
+            # {"C01": {...}, ...} shape from drifted agents (2026-11-03: the
+            # dict sailed into note_assembly's [:max] slice and crashed it).
+            value = [item for item in value.values() if isinstance(item, dict)]
+        if isinstance(value, list):
+            out.pop(key)
+            cards_value = value
+            break
+    if cards_value is not None and not isinstance(out.get("cards"), list):
+        normalized: list | None = []
+        for item in cards_value:
+            if not isinstance(item, dict):
+                normalized = None
+                break
+            card = dict(item)
+            for alias, canonical in _SKELETON_CARD_ALIASES.items():
+                if alias not in card:
+                    continue
+                value = card.pop(alias)
+                if not card.get(canonical):
+                    card[canonical] = value
+            normalized.append(card)
+        if normalized is not None:
+            out["cards"] = normalized
+    return out
 
 
 # ---- persona regeneration triggers (query-planner layer) ---------------------
@@ -514,11 +641,13 @@ def build_turn_prompt(
     ]
     return "\n".join(lines)
 
-def build_paper_turn_prompt(*, arxiv_id: str, message: str) -> str:
+def build_paper_turn_prompt(*, arxiv_id: str, message: str, quick_read_card: str = "") -> str:
     """Paper-chat kickoff/continuation prompt. The system prompt carries the
     standing instructions; this block pins the paper identity and points at
     the pooled full text + deep-read note. Prior turns ride on claude
-    --resume, keyed by the paper id."""
+    --resume, keyed by the paper id. ``quick_read_card`` is the 速读卡 text
+    when the user is on the quick-read page — inlined so the model sees what
+    the user is looking at without having to discover it."""
 
     lines = [
         "<paper_context>",
@@ -527,11 +656,18 @@ def build_paper_turn_prompt(*, arxiv_id: str, message: str) -> str:
         f"全文（HTML，给用户的阅读链接）：/api/reader/{arxiv_id}",
         f"深读笔记（若存在）：pool/arxiv-{arxiv_id}/note.json",
         f"抽取元数据：pool/arxiv-{arxiv_id}/extraction.json",
+        f"速读卡（若存在）：pool/arxiv-{arxiv_id}/quick-read_sudu.md",
         "回答前先读 paper.md 的相关章节；结论引用原文时给出所在小节标题。",
         "</paper_context>",
-        "",
-        message,
     ]
+    if quick_read_card.strip():
+        lines += [
+            "当前页面：速读卡。用户正在看这张卡并向你提问，回答请对照卡片内容与原文。",
+            "<quick_read_card>",
+            quick_read_card.strip(),
+            "</quick_read_card>",
+        ]
+    lines += ["", message]
     return "\n".join(lines)
 
 PAPER_CHAT_SYSTEM_PROMPT = (
@@ -925,3 +1061,197 @@ GENERAL_QUESTION = "该论文的核心贡献、方法有效性的量化证据、
 # The writer's terminal-decision token. The launcher treats this as the
 # designed user-decision stop (deep-read shortfall), not a failure.
 USER_DECISION_STOP = "[STOP:awaiting-user]"
+
+# ---- citation fidelity judgment (specs/001-evidence-apps D2/D3) -------------
+# Tier B of the two-tier attribution check. Wording is a contract: bump
+# FIDELITY_PROMPT_VERSION whenever it changes (replay records the version).
+
+FIDELITY_PROMPT_VERSION = "fidelity-v1"
+
+FIDELITY_JUDGMENT_PROMPT = """你是引文核验员。判断"引用语境"对"被引段落"的归因是否成立——不评价引用语境本身对错，只评价被引论文是否这么说。
+
+verdict 词表（只许取其一）：
+- supported：被引内容支持引用语境的表述
+- overstated：引用语境夸大了被引结论（方向对、力度过）
+- contradicted：被引内容与引用语境的表述冲突
+- not-found：被引段落里找不到该表述的依据
+- unverifiable：现有段落不足以判定
+
+引用语境：
+{sentence}
+
+被引论文候选段落（top-k 检索面，可能含无关窗口）：
+{passages}
+
+只输出一个 JSON 对象，不要写其他内容：
+{{"verdict": "...", "quote": "被引段落中逐字支撑你判定的英文原句", "rationale": "一句话理由"}}
+quote 必须逐字来自被引段落；找不到逐字依据时 quote 用空字符串，且 verdict 考虑 not-found 或 unverifiable。
+"""
+
+
+def fidelity_judgment_prompt(sentence: str, passages: list[str]) -> str:
+    joined = "\n---\n".join(passages) if passages else "（无可检索段落）"
+    return FIDELITY_JUDGMENT_PROMPT.format(sentence=str(sentence or ""), passages=joined)
+
+
+# ---- evidence-prose consistency (specs/001-evidence-apps AC-5) -------------
+# Program two's draft-vs-evidence comparison; error/warning split is the
+# caller's (deterministic number gate runs before this prompt).
+
+EVIDENCE_PROSE_PROMPT_VERSION = "evidence-prose-v1"
+
+EVIDENCE_PROSE_CONSISTENCY_PROMPT = """你是写作一致性审校。对照证据事件，判断草稿句子是否忠实转述。
+
+判定分级：
+- ok：忠实转述
+- warning：措辞漂移（意思在，但表述滑向更宽/更窄的口径）
+- error：数字、范围、立场偏离证据（硬伤）
+
+草稿句子：
+{sentence}
+
+证据事件（claim 为已核验主张，quote 为原文证据）：
+{event}
+
+只输出一个 JSON 对象，不要写其他内容：
+{{"level": "ok|warning|error", "rationale": "一句话理由"}}
+"""
+
+
+def evidence_prose_consistency_prompt(sentence: str, event: dict) -> str:
+    event_text = json.dumps(
+        {
+            "event_id": event.get("event_id") or event.get("id") or "",
+            "claim": event.get("claim") or "",
+            "stance": event.get("stance") or "",
+            "evidence": event.get("evidence") or {},
+        },
+        ensure_ascii=False,
+    )
+    return EVIDENCE_PROSE_CONSISTENCY_PROMPT.format(sentence=str(sentence or ""), event=event_text)
+
+
+# ---- industry-intel agents (specs/003-industry-intel) -----------------------
+# Four prompts for the multi-source industry pipeline: web-search degradation,
+# entity extraction, fact extraction with quote/locator verification, and the
+# headless industry report writer. Wording lives only here (ADR 0005).
+
+INDUSTRY_PROMPT_VERSION = "industry-intel-v1"
+
+
+INDUSTRY_WEB_RESEARCH_PROMPT = """你是产业调研检索员。用 WebSearch/WebFetch 查找与任务相关的公开来源，只返回真实访问过或搜索结果中真实出现的 URL。
+
+任务：{query}
+数据源家族：{family}
+最多返回 {limit} 条。
+
+只输出一个 JSON 数组，每项字段：
+{{"url": "https://...", "title": "标题", "snippet": "页面中能支撑事实的原文短摘录（≤300字）", "published_at": "YYYY-MM-DD 或空", "company": {{"name": "相关公司规范名", "website": "官网", "country": "国家"}}}}
+company 字段在条目与某家公司相关时填写，否则省略。禁止编造 URL 与数字；查不到就返回 []。
+"""
+
+INDUSTRY_ENTITY_EXTRACT_PROMPT = """从给定的来源摘录中识别公司实体，输出 JSON 数组。
+
+来源文本：
+{text}
+
+每项字段：
+{{"name": "公司规范名", "name_zh": "中文名或空", "website": "官网 URL 或空", "country": "国家或空", "aliases": ["别名"], "chain_segments": ["产业链环节 id"], "identifiers": {{"cik": "", "ticker": "", "uscc": "", "wikidata": ""}}, "evidence_quote": "文本中支撑该公司存在的原句"}}
+
+只输出 JSON 数组；文本中没有公司就输出 []。不要编造官网或标识符，缺失填空字符串。
+"""
+
+INDUSTRY_FACT_EXTRACT_PROMPT = """从来源快照中为公司「{company}」抽取事实事件。只抽取文本明确写出的事实；没有就返回 []。
+
+来源 URL：{url}
+来源快照文本：
+{text}
+
+只输出 JSON 数组，每项字段：
+{{"fact_type": "funding_round|valuation|total_funding|revenue|sales_orders|customers_deployments|products|employees|leadership|partnerships|facilities_capacity|patents_count|hiring|public_market|policy|awards|equity_chain|company_profile|other",
+  "value": {{...结构化值...}},
+  "statement": "一句中文事实陈述",
+  "quote": "快照文本中的逐字原句（必须能在上面文本中逐字找到）",
+  "locator": "章节标题或字段路径",
+  "published_at": "YYYY-MM-DD 或空"}}
+
+数值事实（金额、销量、员工数、收入、估值）必须在 value 里给出原始币种/单位/期间；文本未明确给出时不要猜。严格输出 JSON 数组。
+"""
+
+INDUSTRY_WRITER_PROMPT = """你是一名产业研究员。只依据下面的产业简报与证据事件写一份中文产业调研报告，输出 Markdown 正文。
+
+硬约束：
+1. 每个数字和关键断言后必须紧跟事件链接：[IR-....](facts.jsonl#IR-....)，事件 ID 必须来自简报允许列表。
+2. 不得出现简报与证据之外的数字、公司或融资轮次；缺失项只能写“未披露”。
+3. 简报自身的统计数字（公司数、链接数、事实数、数据源个数等）不要在正文写具体数值，改为文字描述（如“本轮简报公司池”“覆盖门状态为未通过”），避免无事件链接的数字断言。
+4. 文章结构固定五章：总览 / 产业链与全球格局 / 公司名录与竞品对比 / 融资、销量与股权 / 数据源与核验方法。
+5. 不要写寒暄、不要输出 JSON、不要改文件名。
+
+产业简报：
+{brief}
+
+允许引用的事件列表（截断）：
+{events}
+"""
+
+
+def build_industry_web_research_prompt(query: str, family: str, limit: int) -> str:
+    return INDUSTRY_WEB_RESEARCH_PROMPT.format(query=str(query or ""), family=str(family or ""), limit=int(limit))
+
+
+def _json_array_of_dicts(raw: str) -> list[dict]:
+    payload = _first_json_balanced(raw or "", "[", "]")
+    return [item for item in payload if isinstance(item, dict)] if isinstance(payload, list) else []
+
+
+def read_industry_web_output(raw: str) -> list[dict]:
+    return _json_array_of_dicts(raw)
+
+
+def build_industry_entity_prompt(text: str) -> str:
+    return INDUSTRY_ENTITY_EXTRACT_PROMPT.format(text=str(text or "")[:8000])
+
+
+def read_industry_entity_output(raw: str) -> list[dict]:
+    return _json_array_of_dicts(raw)
+
+
+def build_industry_fact_prompt(company: str, url: str, text: str) -> str:
+    return INDUSTRY_FACT_EXTRACT_PROMPT.format(
+        company=str(company or ""), url=str(url or ""), text=str(text or "")[:12000],
+    )
+
+
+def read_industry_fact_output(raw: str) -> list[dict]:
+    return _json_array_of_dicts(raw)
+
+
+def build_industry_writer_prompt(brief: str, events_text: str) -> str:
+    return INDUSTRY_WRITER_PROMPT.format(brief=str(brief or "")[:20000], events=str(events_text or "")[:30000])
+
+
+# ---- industry-intel discovery (company extraction from list/directory pages) --
+
+INDUSTRY_DISCOVERY_PROMPT = """你是产业调研实体抽取员。下面是从搜索结果收集到的若干页面片段，请抽出其中明确提到的**具身智能/机器人相关公司**。
+
+页面：
+{pages}
+
+只输出一个 JSON 数组，每项字段：
+{{"name": "公司规范英文名", "name_zh": "中文名或空", "website": "官网 URL（只在文本中出现时填写，否则空）", "country": "国家或空", "aliases": ["别名"], "chain_segments": ["产业链环节 id，可为空"], "evidence_quote": "文本中提到该公司的原句"}}
+
+规则：只抽文本中出现的公司，不编造官网/国家/名称；同一公司在不同页面重复只输出一次；最多 40 家。
+"""
+
+
+def build_industry_discovery_prompt(pages: list[dict]) -> str:
+    blocks = []
+    for page in pages:
+        blocks.append(
+            f"### {page.get('title', '')}\nURL: {page.get('url', '')}\n{str(page.get('content', ''))[:3000]}"
+        )
+    return INDUSTRY_DISCOVERY_PROMPT.format(pages="\n\n".join(blocks))
+
+
+def read_industry_discovery_output(raw: str) -> list[dict]:
+    return _json_array_of_dicts(raw)

@@ -17,6 +17,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+from embodied_learning.config import ID_TYPES
+from embodied_learning.utils.arxiv_id import normalize_arxiv_id
+
 
 MODES = {"rapid", "scoping", "systematic"}
 STATUSES = {
@@ -88,8 +91,27 @@ def validate_note(note: dict[str, Any]) -> tuple[list[str], list[str]]:
         errors.append("schema_version must be 1")
 
     paper = object_at(note.get("paper"), "paper", errors)
-    if not nonempty(paper.get("arxiv_id")):
-        errors.append("paper.arxiv_id is required")
+    arxiv_id = paper.get("arxiv_id")
+    identity = paper.get("identity")
+    if identity is not None:
+        identity = object_at(identity, "paper.identity", errors)
+        id_type = str(identity.get("id_type") or "")
+        if id_type not in ID_TYPES:
+            errors.append("paper.identity.id_type must be arxiv|doi|dblp|unresolved")
+        if not nonempty(identity.get("key")):
+            errors.append("paper.identity.key is required")
+    has_identity = isinstance(identity, dict) and nonempty(identity.get("key"))
+    if not nonempty(arxiv_id) and not has_identity:
+        errors.append("paper.arxiv_id or paper.identity is required")
+    if nonempty(arxiv_id) and has_identity:
+        # 互认（specs/001-evidence-apps §4.6）：key / preprint_id 至少一个能对上
+        # arxiv_id（忽略版本后缀），对不上即身份链路断裂。
+        known = {str(identity.get("key") or ""), str(identity.get("preprint_id") or "")}
+        wanted = {str(arxiv_id), normalize_arxiv_id(arxiv_id)}
+        # 互认：完整相等或剥版本后相等（key 可能是 DOI/DBLP 形态，只有
+        # arXiv 形态的尾缀 vN 有意义，normalize 对非 arXiv 值只作尾段清洗）。
+        if not any(k in wanted or normalize_arxiv_id(k) in wanted for k in known if k):
+            errors.append("paper.identity does not agree with paper.arxiv_id")
     if not nonempty(paper.get("title")):
         errors.append("paper.title is required")
     if not nonempty(paper.get("url")):
@@ -224,6 +246,15 @@ def validate_note(note: dict[str, Any]) -> tuple[list[str], list[str]]:
         for field in ("baseline_fairness", "metric_validity", "reproducibility", "external_validity"):
             if not nonempty(appraisal.get(field)):
                 errors.append(f"critical_appraisal.{field} is required")
+
+    # include = the note's cards feed the evidence set, so a zero-card include
+    # is a contradiction at any reading rank. Skeleton-built notes dodge the
+    # rank-gated deep-read checks by downgrading zero-card output to map-read
+    # (note_assembly), yet still audit-passed and were reused forever — the
+    # paper vanished from the evidence set silently (2026-11-03 MatrixCity).
+    # background-only keeps its zero-card map-read legitimate.
+    if decision == "include" and not cards:
+        errors.append("included deep-read paper requires at least one evidence card")
 
     requires_cards = status in {"claim-verified", "evidence-ready", "accepted"}
     if requires_cards and not cards:

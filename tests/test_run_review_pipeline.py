@@ -33,6 +33,45 @@ def load_driver():
     return importlib.import_module("embodied_learning.wiki.run.driver")
 
 
+class AuditedNoteTest(unittest.TestCase):
+    """Reuse gate: audit pass alone is not done. Zero-card passes project zero
+    events yet were reused forever, silently dropping papers from the evidence
+    set (2026-11-03 MatrixCity) — a note is reusable only with a passing card."""
+
+    def setUp(self):
+        self.driver = load_driver()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def write_note(self, stem: str, status: str, cards: list) -> Path:
+        note_path = self.dir / f"{stem}.json"
+        note_path.write_text("{}", encoding="utf-8")
+        audit_path = self.dir / f"{stem}.audit.json"
+        audit_path.write_text(
+            json.dumps({"status": status, "cards": cards}), encoding="utf-8"
+        )
+        return note_path
+
+    def test_pass_with_passing_card_counts_as_done(self):
+        note_path = self.write_note("2401.00001", "pass", [{"card_id": "C01", "status": "pass"}])
+        self.assertTrue(self.driver._audited_note(note_path))
+
+    def test_zero_card_pass_is_not_done(self):
+        note_path = self.write_note("2401.00002", "pass", [])
+        self.assertFalse(self.driver._audited_note(note_path))
+
+    def test_needs_review_with_zero_passing_card_is_not_done(self):
+        note_path = self.write_note(
+            "2401.00003", "needs-review", [{"card_id": "C01", "status": "needs-review"}]
+        )
+        self.assertFalse(self.driver._audited_note(note_path))
+
+    def test_reject_audit_is_not_done(self):
+        note_path = self.write_note("2401.00004", "reject", [{"card_id": "C01", "status": "pass"}])
+        self.assertFalse(self.driver._audited_note(note_path))
+
+
 class TermsTest(unittest.TestCase):
     def setUp(self):
         self.driver = load_driver()
@@ -1205,6 +1244,42 @@ class SearchStrategyTest(DriverPipelineTest):
         expand = next(c for c in self.commands if "expand-via-citations" in " ".join(c))
         self.assertEqual(expand[expand.index("--seed-id") + 1], "2402.14207")
         self.assertNotEqual(summary["citation_expansion"], "skipped (no seeds)")
+
+    def test_seed_anchor_feeds_registry_before_search_results(self):
+        """Seeds reach the registry by direct snapshot lookup, not by luck of a
+        keyword query: the anchor batch is the FIRST --search-result so seeds
+        keep priority, and the total is reported in the summary."""
+        def fake_anchor(command, timeout=None):
+            result = self.fake_run(command, timeout=timeout)
+            return result
+
+        real_resolve = self.driver.resolve_seed_papers
+        with mock.patch.object(
+            self.driver, "resolve_seed_papers",
+            side_effect=lambda ids, snapshot: (
+                [{"arxiv_id": ids[0], "title": "Seed Paper Title", "published": "2026-11-25T00:00:00Z"}],
+                ids[1:], [],
+            ),
+        ):
+            code, summary = self.run_driver(
+                self.argv("--no-terms-agent", "--seed-arxiv-ids", "2611.32816,9999.99999"),
+                fake_run=fake_anchor,
+            )
+        self.assertEqual(code, 0)
+        self.assertIn("2611.32816", summary["seed_anchor"])
+        self.assertIn("9999.99999", summary["seed_anchor"])
+        registry = next(c for c in self.commands if "build-candidate-registry" in " ".join(c))
+        kinds = [registry[i] for i, arg in enumerate(registry[:-1]) if arg == "--search-result"]
+        self.assertGreaterEqual(len(kinds), 2)
+        # Seed anchor batch comes first.
+        self.assertEqual(registry[registry.index("--search-result") + 1],
+                         str(self.run_dir / "search-seeds.json"))
+
+    def test_seed_anchor_writes_batch_and_skips_without_seeds(self):
+        code, summary = self.run_driver(self.argv("--no-terms-agent"))
+        self.assertEqual(code, 0)
+        self.assertEqual(summary["seed_anchor"], "skipped (no seeds)")
+        self.assertFalse((self.run_dir / "search-seeds.json").is_file())
 
     def test_registry_receives_citation_result_when_present(self):
         # Simulate a completed expansion: the fake stage writer must emit the file.

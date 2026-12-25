@@ -28,6 +28,7 @@ _MODULES: dict[str, str] = {
     "build-knowledge-map": "embodied_learning.wiki.publish.knowledge_map",
     "build-mind-omni-reader": "embodied_learning.wiki.publish.mind_omni",
     "md2html": "embodied_learning.wiki.publish.md2html",
+    "md2extract": "embodied_learning.wiki.publish.mdextract",
     "check-kb-links": "embodied_learning.wiki.publish.links",
     "serve": "embodied_learning.wiki.publish.server",
     "kb-stats": "embodied_learning.knowledge.inventory",
@@ -42,6 +43,7 @@ _HELP: dict[str, str] = {
     "build-knowledge-map": "render the knowledge-base graph",
     "build-mind-omni-reader": "build the mind-omni reader page for one run",
     "md2html": "convert markdown files/directories into one self-contained HTML",
+    "md2extract": "extract the embedded markdown sources out of an md2html HTML file",
     "check-kb-links": "audit knowledge/ links, source IDs and locators",
     "serve": "serve the local research wiki",
     "kb-stats": "inventory a KB root: runs, pool full-text / deep-read, wiki topics",
@@ -56,6 +58,7 @@ _PARSER_NAMES = {
     "build-knowledge-map": "_knowledge_map_parser",
     "build-mind-omni-reader": "_mind_omni_parser",
     "md2html": "_md2html_parser",
+    "md2extract": "_md2extract_parser",
     "check-kb-links": "_links_parser",
     "serve": "_server_parser",
     "kb-stats": "_kb_stats_parser",
@@ -162,11 +165,30 @@ def _md2html_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--recursive",
-        action="store_true",
-        help="目录递归扫描（默认只扫顶层；`.` 开头项始终跳过）",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="目录递归扫描（默认开启；--no-recursive 只扫顶层；`.` 开头项始终跳过）",
     )
     parser.add_argument("--force", action="store_true", help="覆盖已存在的输出文件")
     parser.add_argument("--open", action="store_true", help="写盘后用默认浏览器打开")
+    return parser
+
+
+
+def _md2extract_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=mdextract.__doc__,
+        epilog=mdextract.KNOWN_LIMITATIONS,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("html", help="md2html 产出的自包含 HTML 文件")
+    parser.add_argument(
+        "--output",
+        default=None,
+        metavar="DIR",
+        help="提取目录（默认 HTML 同目录下的 md2extract/）",
+    )
+    parser.add_argument("--force", action="store_true", help="覆盖已存在的输出文件")
     return parser
 
 

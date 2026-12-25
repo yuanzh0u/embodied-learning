@@ -21,8 +21,11 @@ relationships, workflows) lives in `scripts/README.md`. Run any script with `--h
 Optionally, `pip install .` (editable `-e .` also works) registers `extract_arxiv`,
 `serve_research_wiki`, `run_review_pipeline`, `launch_review`, `quick_read_paper`,
 `paper_slide_deck`, `run_slide_deck`, and `markdown2html` (Markdown → self-contained
-HTML via `wiki.py md2html`; single file, multiple files, or directory scan; multi-page
-input becomes one sidebar + hash-routed bundle). The wheel is
+HTML via `wiki.py md2html`; single file, multiple files, or directory scan (recursive
+by default, `--no-recursive` for top level only); multi-page
+input becomes one sidebar + hash-routed bundle with subdirectory-grouped nav; every
+output embeds the raw markdown sources as a JSON data island, restored back into a
+`.md` tree by `wiki.py md2extract`). The wheel is
 **self-contained**: it bundles the three-skill tree (`SKILL.md`/references/agents/scripts, packaged
 as `wiki_scripts.skills`), so an installed environment matches a repo checkout — path resolution
 goes through `embodied_learning/utils/layout.py` (repo checkout vs site-packages), never `parent.parent`
@@ -146,6 +149,18 @@ deliberate — do not blur them:
    evidence events.
 3. **`embodied-ai-review-writer`** (写作) — owns the review end to end: orchestrates
    `hub → reader → review packet → writing brief` and synthesizes the final deliverable.
+
+**Independent fourth skill (industry / competitive research):** `embodied-ai-industry-intel`
+(`skills/embodied-ai-industry-intel/scripts/intel.py`, library `embodied_learning/industry/`) runs
+the same evidence discipline over companies: 18 fixed source families → conservative registry →
+provenance-bound fact events (conflicts + explicit inference) → coverage/brief → writer → XLSX/CSV/
+single-file offline HTML + audited report → settle into the local KB. It does not touch the
+literature-review contracts (ADR 0006, `specs/003-industry-intel/`). One-command run:
+
+```bash
+python3 skills/embodied-ai-industry-intel/scripts/intel.py launch \
+  --topic "全球具身智能产业调研" --kb-root ~/Documents/arxiv --profile demo
+```
 
 **Handoff contract (easy to get wrong):**
 - The planner JSON keeps channels separate: `queries` (arXiv API) vs. `browser_fallback_queries` vs.

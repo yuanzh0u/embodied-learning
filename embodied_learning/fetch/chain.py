@@ -30,6 +30,7 @@ Human-friendly shortcuts over the plain flags:
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 from html.parser import HTMLParser
 import json
 import os
@@ -262,8 +263,11 @@ def try_html(options: ContentOptions,
              terms: list[str],
              want_full_text: bool | None = None) -> dict[str, Any]:
     url = options.html_url or f"https://arxiv.org/html/{normalize_id(options.paper_id)}"
-    target = Path(options.html_cache_dir).expanduser(
-    ) / f"{normalize_id(options.paper_id)}.html"
+    # Non-arXiv sources (AC-7) carry no paper id: key the cache by URL so two
+    # fetched pages never collide on one empty-id filename.
+    cache_stem = normalize_id(options.paper_id) or hashlib.sha256(
+        url.encode("utf-8")).hexdigest()[:20]
+    target = Path(options.html_cache_dir).expanduser() / f"{cache_stem}.html"
     available, html = extract_arxiv_html.fetch_html(
         url,
         target,

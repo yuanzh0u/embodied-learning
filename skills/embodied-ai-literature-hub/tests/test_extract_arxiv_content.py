@@ -167,6 +167,33 @@ class ResolveOutputPathTest(unittest.TestCase):
         self.assertIsNone(args.output)
 
 
+class NonArxivSourceParseTest(unittest.TestCase):
+    """AC-7：--html-url/--pdf-url/--pdf-file 源可无 paper-id（身份后由
+    pool-add --metadata 钉）；无源无 ID 仍拒绝，无 ID 时目录型 --output 拒绝。"""
+
+    def test_url_source_without_paper_id_parses(self) -> None:
+        args = content_entry.parse_args(
+            ["--html-url", "https://openaccess.thecvf.com/x.html"])
+        self.assertEqual(args.paper_id, "")
+        self.assertIsNone(args.output)
+
+    def test_no_id_no_source_still_errors(self) -> None:
+        with self.assertRaises(SystemExit):
+            content_entry.parse_args([])
+
+    def test_no_id_directory_output_errors(self) -> None:
+        with self.assertRaises(SystemExit):
+            content_entry.parse_args(
+                ["--pdf-url", "https://example.org/a.pdf", "--output", "/tmp/"])
+
+    def test_file_output_without_id_passes_through(self) -> None:
+        args = content_entry.parse_args(
+            ["--html-url", "https://openaccess.thecvf.com/x.html",
+             "--output", "/tmp/ac7.json"])
+        self.assertEqual(args.paper_id, "")
+        self.assertEqual(args.output, "/tmp/ac7.json")
+
+
 class ResolveFormatTest(unittest.TestCase):
     def test_explicit_format_wins(self) -> None:
         args = make_args()

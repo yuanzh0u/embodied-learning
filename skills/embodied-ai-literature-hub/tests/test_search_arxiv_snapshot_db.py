@@ -311,5 +311,30 @@ class SnapshotDbSearchTest(unittest.TestCase):
             search.run([{"label": "q1", "query": "all:ego"}])
 
 
+class LookupRowsTest(unittest.TestCase):
+    def test_returns_raw_columns(self) -> None:
+        db = build_test_db()
+        rows = db_mod.lookup_rows(db, ["2311.18259"])
+        self.assertIn("2311.18259", rows)
+        row = rows["2311.18259"]
+        # comments/journal_ref survive here (the search projection drops them).
+        self.assertEqual(row["comments"], "CVPR 2024")
+        self.assertGreater(row["v1_date"], 0)
+
+    def test_missing_ids_are_absent_not_error(self) -> None:
+        db = build_test_db()
+        rows = db_mod.lookup_rows(db, ["2311.18259", "9999.00000"])
+        self.assertEqual(list(rows), ["2311.18259"])
+
+    def test_empty_ids_returns_empty(self) -> None:
+        self.assertEqual(db_mod.lookup_rows(build_test_db(), []), {})
+
+    def test_chunks_across_the_500_ceiling(self) -> None:
+        db = build_test_db()
+        ids = ["2311.18259"] + [f"9999.{i:05d}" for i in range(600)]
+        rows = db_mod.lookup_rows(db, ids)
+        self.assertEqual(list(rows), ["2311.18259"])
+
+
 if __name__ == "__main__":
     unittest.main()

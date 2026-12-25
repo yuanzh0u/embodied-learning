@@ -120,10 +120,17 @@ def ensure_deep_read(paper_id: str, pool_root: Path, cli: str | None, force: boo
     audit_path = pool_dir / "note.json.audit.json"
     if audit_path.is_file() and not force:
         try:
-            status = str(json.loads(audit_path.read_text(encoding="utf-8")).get("status") or "")
+            audit = json.loads(audit_path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
-            status = ""
-        if status in {"pass", "needs-review"}:
+            audit = {}
+        status = str(audit.get("status") or "")
+        # Zero-card passes (audit pass, cards []) project zero events — same
+        # reuse gate as the driver's _audited_note (2026-11-03 MatrixCity).
+        projectable = any(
+            isinstance(item, dict) and item.get("status") == "pass"
+            for item in audit.get("cards") or []
+        )
+        if status in {"pass", "needs-review"} and projectable:
             log(f"深读缓存命中：{status}")
             return status
     if not cli:

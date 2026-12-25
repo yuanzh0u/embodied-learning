@@ -135,7 +135,7 @@ def fetch_paper(paper_id: str, cache_dir: Path, *, timeout: float = FETCH_TIMEOU
 # ---- document assembly ----------------------------------------------------
 
 _DROP_TAGS_RE = re.compile(
-    r"<(script|style|svg|head|nav|footer|dialog|iframe|noscript|button|form|input|select|textarea)\b"
+    r"<(script|style|svg|head|nav|header|footer|dialog|iframe|noscript|button|form|input|select|textarea)\b"
     r"[^>]*>.*?</\1\s*>",
     re.IGNORECASE | re.DOTALL,
 )

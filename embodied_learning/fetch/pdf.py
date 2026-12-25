@@ -10,6 +10,7 @@ The CLI surface owns argument parsing and lives in the skill entry
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -56,6 +57,16 @@ def normalize_id(value: str) -> str:
     value = value.rsplit("/", 1)[-1]
     value = value.removesuffix(".pdf")
     return re.sub(r"v\d+$", "", value)
+
+
+def _cache_stem(paper_id: str | None, url: str) -> str:
+    """PDF cache file stem: normalized paper id, else a short URL digest.
+
+    Non-arXiv sources (AC-7) carry no paper id — keying by the URL tail would
+    collide different PDFs on one ``download.pdf`` name, so fall back to the
+    URL digest (same contract as fetch/chain.py's HTML cache key).
+    """
+    return normalize_id(paper_id or "") or hashlib.sha256(url.encode("utf-8")).hexdigest()[:20]
 
 
 def download(url: str, target: Path, timeout: float = 90.0) -> None:
@@ -338,8 +349,7 @@ class PdfExtraction:
         return f"https://arxiv.org/pdf/{normalize_id(self.paper_id)}.pdf"
 
     def path(self, url: str) -> Path:
-        base = normalize_id(self.paper_id or url)
-        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", base)
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", _cache_stem(self.paper_id, url))
         return Path(self.cache_dir).expanduser() / f"{safe}.pdf"
 
     def run(self) -> dict[str, object]:
@@ -397,8 +407,7 @@ def extract_pdf_document(
                 raise SystemExit("Provide --paper-id or --pdf-url.")
             resolved_url = f"https://arxiv.org/pdf/{normalize_id(paper_id)}.pdf"
         url = resolved_url
-        base = normalize_id(paper_id or url)
-        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", base)
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", _cache_stem(paper_id, url))
         target = Path(cache_dir).expanduser() / f"{safe}.pdf"
         download(url, target, timeout)
     pages = extract_pages(target, max_pages)

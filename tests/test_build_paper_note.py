@@ -188,6 +188,20 @@ class BuildPaperNoteTest(unittest.TestCase):
         note, _problems = self.mod.assemble_note(self.skeleton(cards=[]), self.extraction, Path("/tmp"))
         self.assertEqual(note["reading"]["status"], "map-read")
 
+    def test_zero_card_include_note_is_invalid(self):
+        """2026-11-03 MatrixCity: zero-card notes downgraded to map-read dodged
+        every rank-gated check, audit-passed, and were reused forever while
+        projecting zero events. An include without cards is invalid now."""
+        note, _ = self.mod.assemble_note(self.skeleton(cards=[]), self.extraction, Path("/tmp"))
+        errors, _ = self.mod.validator.validate_note(note)
+        self.assertIn("included deep-read paper requires at least one evidence card", errors)
+
+    def test_zero_card_background_only_note_stays_valid(self):
+        note, _ = self.mod.assemble_note(self.skeleton(cards=[]), self.extraction, Path("/tmp"))
+        note["reading"]["relevance"]["decision"] = "background-only"
+        errors, _ = self.mod.validator.validate_note(note)
+        self.assertNotIn("included deep-read paper requires at least one evidence card", errors)
+
     def test_paraphrased_quote_is_auto_repaired(self):
         # Agent garbles the quote slightly; the assembler must repair it from
         # the section surface so the audit's exact-match gate passes.
@@ -259,6 +273,121 @@ class BuildPaperNoteTest(unittest.TestCase):
         note, problems = self.mod.assemble_note(skeleton, self.extraction, Path("/tmp"))
         self.assertNotIn("figures", note["evidence_cards"][0])
         self.assertTrue(any("S9.F99" in problem for problem in problems))
+
+
+class PoolIdentityTest(unittest.TestCase):
+    """AC-7 组装层身份钉住（specs/001-evidence-apps §4.6）：DOI 池目录 +
+    meta.json → paper.identity 钉住、arxiv_id 留空、card_id/audit.paper_id
+    用 identity.key；纯 arXiv 流程无 identity 键（旧 note 逐位兼容）。"""
+
+    DOI = "10.1109/CVPR52688.2022.00539"
+
+    def setUp(self):
+        self.mod = load_module()
+        self.extraction = sample_extraction()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def doi_pool_dir(self, with_meta: bool = True, **meta_overrides):
+        pool_dir = self.tmp / "pool" / self.mod.dir_name_for(self.DOI)
+        pool_dir.mkdir(parents=True)
+        if with_meta:
+            meta = {
+                "id_type": "doi",
+                "key": self.DOI,
+                "doi": self.DOI,
+                "venue": "CVPR 2022",
+                "preprint_id": "2111.12077",
+            }
+            meta.update(meta_overrides)
+            (pool_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        return pool_dir
+
+    def skeleton(self, arxiv_id: str):
+        return {
+            "arxiv_id": arxiv_id,
+            "paper_type": "method",
+            "relevance_reason": "r",
+            "research_question": "q",
+            "contributions": ["c"],
+            "method_summary": "m",
+            "findings": ["f"],
+            "limitations": ["只在合成数据验证"],
+            "cards": [
+                {
+                    "claim": "选择保持全局结构的高斯子集。",
+                    "stance": "support",
+                    "evidence_type": "method",
+                    "quote": "Our first objective is to select a subset of Gaussians that preserves the global structure.",
+                    "locator_hint": "Introduction",
+                    "quantitative": False,
+                }
+            ],
+        }
+
+    def test_doi_pool_dir_pins_identity(self):
+        pool_dir = self.doi_pool_dir()
+        note, problems = self.mod.assemble_note(self.skeleton(self.DOI), self.extraction, pool_dir)
+        self.assertEqual(problems, [])
+        paper = note["paper"]
+        self.assertEqual(paper["arxiv_id"], "")
+        self.assertEqual(
+            paper["identity"],
+            {
+                "id_type": "doi",
+                "key": self.DOI,
+                "venue": "CVPR 2022",
+                "preprint_id": "2111.12077",
+                "doi": self.DOI,
+            },
+        )
+        self.assertEqual(paper["url"], f"https://doi.org/{self.DOI}")
+        # 事件主键不再依赖 arxiv_id：card_id / audit.paper_id 用 identity.key。
+        self.assertTrue(note["evidence_cards"][0]["card_id"].startswith(f"{self.DOI}-C"))
+        audit = self.mod.auditor.audit(note, self.extraction)
+        self.assertEqual(audit["paper_id"], self.DOI)
+        errors, _ = self.mod.validator.validate_note(note)
+        self.assertEqual(errors, [])
+
+    def test_doi_from_raw_id_when_meta_missing(self):
+        pool_dir = self.doi_pool_dir(with_meta=False)
+        note, _ = self.mod.assemble_note(self.skeleton(self.DOI), self.extraction, pool_dir)
+        self.assertEqual(note["paper"]["identity"]["key"], self.DOI)
+        self.assertEqual(note["paper"]["identity"]["venue"], "")
+        self.assertEqual(note["paper"]["identity"]["preprint_id"], "")
+
+    def test_arxiv_flow_carries_no_identity_key(self):
+        pool_dir = self.doi_pool_dir(with_meta=False)
+        note, _ = self.mod.assemble_note(self.skeleton("2401.00001"), self.extraction, pool_dir)
+        self.assertNotIn("identity", note["paper"])
+        self.assertEqual(note["paper"]["arxiv_id"], "2401.00001")
+        self.assertTrue(note["evidence_cards"][0]["card_id"].startswith("2401.00001-C"))
+        audit = self.mod.auditor.audit(note, self.extraction)
+        self.assertEqual(audit["paper_id"], "2401.00001")
+
+    def test_run_resolves_doi_pool_dir(self):
+        """run() 用 dir_name_for 解析池目录：--arxiv-id 传 DOI 也能落到
+        doi-<urlquoted> 目录并把 identity 钉进 note.json。"""
+        import argparse
+
+        pool_dir = self.doi_pool_dir()
+        extraction_path = pool_dir / "extraction.json"
+        extraction_path.write_text(json.dumps(self.extraction), encoding="utf-8")
+        skeleton_path = self.tmp / "skeleton.json"
+        skeleton_path.write_text(json.dumps(self.skeleton(self.DOI)), encoding="utf-8")
+        args = argparse.Namespace(
+            pool_root=str(self.tmp / "pool"),
+            arxiv_id=self.DOI,
+            skeleton=str(skeleton_path),
+            max_cards=4,
+        )
+        self.assertEqual(0, self.mod.run(args))
+        note = json.loads((pool_dir / "note.json").read_text(encoding="utf-8"))
+        self.assertEqual(note["paper"]["identity"]["key"], self.DOI)
+        self.assertEqual(note["paper"]["arxiv_id"], "")
 
 
 if __name__ == "__main__":

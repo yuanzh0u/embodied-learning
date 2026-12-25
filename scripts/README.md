@@ -5,7 +5,7 @@
 与之相对的两层：
 
 - `embodied_learning/`（Python 包）——数据处理的具体实现（检索、抓取、解析、知识库模型），无 CLI；
-- `skills/*/scripts/`——三个技能（检索 hub / 阅读 reader / 写作 writer）的**薄入口**，每个文件只做 argparse 翻译然后 import `embodied_learning.*`；技能内部约定见各 `SKILL.md`。
+- `skills/*/scripts/`——四个技能（检索 hub / 阅读 reader / 写作 writer / 产业情报 industry-intel）的**薄入口**，每个文件只做 argparse 翻译然后 import `embodied_learning.*`；技能内部约定见各 `SKILL.md`。产业情报独立于论文综述链（ADR 0006）：`skills/embodied-ai-industry-intel/scripts/intel.py`（`init / plan / collect / registry / extract-facts / coverage / packet / render / audit-facts / audit-report / check-bundle / pipeline / status / finalize / launch`），实现全在 `embodied_learning/industry/`，产物落本地 KB（`work/industry-research-*` → settle 到 `evidence/`，目录 `knowledge/industry-research-catalog.md`）。
 
 一句话分工：**skills 管单阶段能力，scripts 管跨阶段的编排、门禁与发布。**
 
@@ -89,7 +89,8 @@
 | `wiki.py serve` | 本地起 Wiki 服务（含安全的 refresh 端点与成稿修订端点） | `python3 scripts/wiki.py serve --open`（默认读 `~/Documents/arxiv`） |
 | `wiki.py build-knowledge-map` | 把 `knowledge/index.md` 渲染成可浏览文档站（目录树 + Markdown 面板） | `python3 scripts/wiki.py build-knowledge-map` |
 | `wiki.py build-mind-omni-reader` | 为单个 run 生成 mind-omni 主站子页 | `wiki.py build-mind-omni-reader --run-dir <run-dir>` |
-| `wiki.py md2html`（console script `markdown2html`） | Markdown → 自包含 HTML：单文件直出；多文件/目录合成侧栏 + hash 路由的单 HTML 包（批内 `.md` 互链改写页锚点；危险 scheme 不落 href） | `python3 scripts/wiki.py md2html docs/user-guide --recursive --output work/walkthrough.html --force` |
+| `wiki.py md2html`（console script `markdown2html`） | Markdown → 自包含 HTML：单文件直出；多文件/目录合成侧栏 + hash 路由的单 HTML 包（目录默认递归扫描、导航按子目录分组；批内 `.md` 互链改写页锚点；危险 scheme 不落 href；每页源文内嵌 JSON 数据岛） | `python3 scripts/wiki.py md2html docs/user-guide --no-recursive --output work/walkthrough.html --force` |
+| `wiki.py md2extract` | 从 md2html 产物的源数据岛取回原始 Markdown 树（默认写到 HTML 同目录 `md2extract/`；校验全过才落盘） | `python3 scripts/wiki.py md2extract work/walkthrough.html --output work/src` |
 | `wiki.py kb-stats` | 盘点一个 KB 根：run 数、pool 全文/精读数、wiki 话题数、检索漏斗汇总（`--runs-detail` 附逐 run 表） | `python3 scripts/wiki.py kb-stats --kb-root ~/Documents/arxiv` |
 | `wiki.py kb-search` | KB 内子串检索（run / 论文 / 证据事件 / 话题），空格分词 AND | `python3 scripts/wiki.py kb-search "外参标定" --scope events --limit 5` |
 | `wiki.py kb-funnel` | 检索→证据漏斗：逐 run 统计，或 `--layer {registry,screened,full_text,deep_read,evidence,abstract}` 查该层论文 | `python3 scripts/wiki.py kb-funnel --layer screened --run <run>` |

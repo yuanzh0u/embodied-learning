@@ -521,7 +521,11 @@ def _rank_influential_papers_parse_args(argv: list[str] | None = None) -> argpar
     )
     parser.add_argument("--author-strategy", choices=["max-hindex", "first-author"], default="max-hindex")
     parser.add_argument("--code-source", choices=["pwc", "abstract", "none"], default="abstract",
-                        help="How to detect code availability. 'abstract' is a confirm-only heuristic; 'pwc' hits PapersWithCode; 'none' is neutral.")
+                        help="How to detect code availability. 'abstract' scores link strength by tier (repo > project page > other link > verbal promise > none); 'pwc' hits PapersWithCode; 'none' is neutral.")
+    parser.add_argument("--citation-model", choices=["cohort", "log"], default="cohort",
+                        help="Citation sub-score model. 'cohort' (default) = 0.6·same-year velocity percentile + 0.4·log velocity; 'log' = the pre-2026 pure log-normalized velocity (for A/B).")
+    parser.add_argument("--snapshot-db", default=None,
+                        help="Read-only arXiv metadata SQLite snapshot. When given, its v1 date overrides S2 publicationDate (age uses first-public), blank abstracts are filled, and comments feed the code classifier. Do not rebuild the db while a run reads it (opened immutable).")
     parser.add_argument("--min-year", type=int, default=None,
                         help="Drop neighbors published before this year (inclusive). Unknown-year papers are kept, not dropped.")
     parser.add_argument("--require-terms", default=None,
@@ -568,6 +572,8 @@ def _rank_influential_papers_main(argv: list[str] | None = None) -> int:
         retry_base_seconds=args.retry_base_seconds,
         retry_max_seconds=args.retry_max_seconds,
         fail_fast=args.fail_fast,
+        citation_model=args.citation_model,
+        snapshot_db=args.snapshot_db,
         user_agent=args.user_agent,
         api_key=args.api_key or os.environ.get("S2_API_KEY"),
     )

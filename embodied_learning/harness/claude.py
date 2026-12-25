@@ -472,6 +472,7 @@ def complete(
     cli: str | None = None,
     model: str = DRIVER_AGENT_MODEL,
     permission_mode: str | None = DEFAULT_PERMISSION_MODE,
+    allowed_tools: str | None = None,
     cwd: str | Path | None = None,
     env: dict[str, str] | None = None,
     label: str = "",
@@ -508,6 +509,16 @@ def complete(
     pipeline driver keeps ONE file for the whole run); the caller then owns
     closing it.
     """
+    # Harness owns CLI discovery (ADR 0005): a bare complete() call resolves
+    # the binary when the caller passes none, and fails loudly before spawning
+    # — never subprocess.run([None, "-p", ...]) TypeError from a missed
+    # resolve. An explicit cli= is used verbatim (callers own their degrade).
+    if cli is None:
+        cli = resolve_cli()
+    if not cli:
+        raise RuntimeError(
+            "claude CLI not found (PATH or FALLBACK_CLI); install claude or pass cli="
+        )
 
     owns_ledger = ledger is None
     if ledger is None and session_ledger_enabled():
@@ -538,12 +549,15 @@ def complete(
                 cli=cli,
                 model=current_model,
                 permission_mode=permission_mode,
+                allowed_tools=allowed_tools,
                 system_prompt=system_prompt,
             )
         else:
             command = [cli, "-p", "--model", current_model, "--output-format", ONE_SHOT_OUTPUT_FORMAT]
             if permission_mode:
                 command += ["--permission-mode", permission_mode]
+            if allowed_tools:
+                command += ["--allowedTools", allowed_tools]
             if system_prompt:
                 command += ["--append-system-prompt", system_prompt]
         begun = time.monotonic()

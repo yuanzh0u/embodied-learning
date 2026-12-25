@@ -4,6 +4,7 @@
 1. external data-source catalog (`embodied_learning/sources.py`, `search.py list-sources [--probe]`): host→rate-group resolution moves to the catalog, plus `openreview` / `papercopilot` rate groups
 2. OpenAlex journal harvester (`search.py harvest-openalex`, journal catalog `search.py list-journals`) + SIGGRAPH / SIGGRAPH Asia venue entries
 3. conference-list harvesters distilled from the ICLR 2027 harvest: `search.py harvest-openreview` (term-fanout + two head pages + resumable `done_terms`) and `search.py harvest-papercopilot` (admin-ajax batch poll + cached batches + forum-merged CSV); venue catalog (`search.py list-conferences`) covers ICLR, CVPR, ICCV, ECCV, 3DV, IROS, ICRA — OpenReview via `--conference/--year` (ICLR/CVPR/ICCV/ECCV/3DV; CVPR/ICCV/ECCV on thecvf.com, ICRA/IROS PaperPlaza-only) and per-venue table quirks handled (empty forum ids, quoted titles)
+4. industry-intel fourth skill: 18-source-family industry/competitive research pipeline (collect → conservative company registry → provenance-bound fact events with conflicts/inference → coverage → brief → writer → mechanical XLSX/CSV/offline interactive HTML → audit gates → settle) with `intel.py` dispatcher and `embodied_learning/industry/` library (ADR 0006, specs/003-industry-intel)
 
 ## 0.1.0 (20261015)
 1. evidence-first research hub: literature review pipeline with claim-support audits and bounded conclusions

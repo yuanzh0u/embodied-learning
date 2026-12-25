@@ -6,13 +6,19 @@ import importlib.util
 import json
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 
 
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from embodied_learning.knowledge.pool import PaperPool, load_json, paper_identity  # noqa: E402
+from embodied_learning.knowledge.pool import (  # noqa: E402
+    PaperPool,
+    dir_name_for,
+    load_json,
+    paper_identity,
+)
 
 
 def extraction_json(tmp: Path, **overrides: object) -> Path:
@@ -142,6 +148,60 @@ class AddTest(unittest.TestCase):
         kwargs["metadata"] = load_json(metadata)
         make_pool(self.tmp).add(**kwargs)
         self.assertTrue((self.tmp / "pool" / "doi-10.1000%2Fxyz" / "meta.json").is_file())
+
+
+class IdentityNamingTest(unittest.TestCase):
+    """AC-7 池身份命名：paper_identity 透传 venue/preprint_id；dir_name_for
+    按 id 形态解析池目录（arXiv → arxiv-<id>，DOI → doi-<urlquoted>）。"""
+
+    DOI = "10.1109/CVPR52688.2022.00539"
+
+    def test_paper_identity_passes_venue_and_preprint_id(self) -> None:
+        extraction = {"paper_id": "", "title": "Mip-NeRF 360"}
+        metadata = {
+            "doi": self.DOI,
+            "title": "Mip-NeRF 360",
+            "venue": "CVPR 2022",
+            "preprint_id": "2111.12077",
+        }
+        ident = paper_identity(extraction, metadata)
+        self.assertEqual("doi", ident["id_type"])
+        self.assertEqual(self.DOI, ident["key"])
+        self.assertEqual("CVPR 2022", ident["venue"])
+        self.assertEqual("2111.12077", ident["preprint_id"])
+        self.assertEqual(f"doi-{urllib.parse.quote(self.DOI, safe='')}", ident["dir_name"])
+
+    def test_paper_identity_arxiv_defaults_venue_empty(self) -> None:
+        ident = paper_identity({"paper_id": "2403.12550"}, None)
+        self.assertEqual("arxiv", ident["id_type"])
+        self.assertEqual("", ident["venue"])
+        self.assertEqual("", ident["preprint_id"])
+
+    def test_dir_name_for_dispatches_on_id_form(self) -> None:
+        self.assertEqual("arxiv-2403.12550", dir_name_for("2403.12550"))
+        self.assertEqual(f"doi-{urllib.parse.quote(self.DOI, safe='')}", dir_name_for(self.DOI))
+        # paper_identity 的 dir_name 与 dir_name_for 两条命名路径一致。
+        self.assertEqual(
+            paper_identity({"paper_id": "2403.12550"}, None)["dir_name"],
+            dir_name_for("2403.12550"),
+        )
+        self.assertEqual(
+            paper_identity({"paper_id": ""}, {"doi": self.DOI})["dir_name"],
+            dir_name_for(self.DOI),
+        )
+
+    def test_url_tail_label_never_keys_the_pool_as_arxiv(self) -> None:
+        """AC-7：URL 源抽取的 paper_id 是 URL 尾标签（非 arXiv 形态），
+        不得进 arxiv-<id> 分支；DOI 元数据兜底决定身份。"""
+        extraction = {
+            "paper_id": "Barron_Mip-NeRF_360_Unbounded_Anti-Aliased_Neural_Radiance_Fields_CVPR_2022_paper",
+            "title": "Mip-NeRF 360",
+        }
+        metadata = {"doi": self.DOI, "venue": "CVPR 2022", "preprint_id": "2111.12077"}
+        ident = paper_identity(extraction, metadata)
+        self.assertEqual("doi", ident["id_type"])
+        self.assertEqual(self.DOI, ident["key"])
+        self.assertEqual("", ident["arxiv_id"])
 
 
 class ImportExistingTest(unittest.TestCase):

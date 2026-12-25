@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 
+from embodied_learning.config import FIDELITY_TOKEN_VISIBLE_RATIO
 from embodied_learning.knowledge import paper_note as validator
 
 
@@ -246,7 +247,10 @@ def locator_surface(
 
 def audit(note: dict[str, Any], extraction: dict[str, Any]) -> dict[str, Any]:
     validation_errors, validation_warnings = validator.validate_note(note)
-    paper_id = str((note.get("paper") or {}).get("arxiv_id") or "")
+    paper_obj = note.get("paper") or {}
+    # 身份链路去 arXiv 化（specs/001-evidence-apps §4.6）：identity.key 优先、
+    # arxiv_id 兜底 —— 与 evidence_projection 的比对口径一致。
+    paper_id = str((paper_obj.get("identity") or {}).get("key") or paper_obj.get("arxiv_id") or "")
     if validation_errors:
         return {
             "schema_version": 1,
@@ -303,7 +307,10 @@ def audit(note: dict[str, Any], extraction: dict[str, Any]) -> dict[str, Any]:
             # paper's tables (see table_surface) — table numbers never appear
             # in section prose.
             visible = measurement_tokens & (surface_tokens | table_tokens)
-            quant_ok = not measurement_tokens or len(visible) / len(measurement_tokens) >= 0.34
+            quant_ok = (
+                not measurement_tokens
+                or len(visible) / len(measurement_tokens) >= FIDELITY_TOKEN_VISIBLE_RATIO
+            )
             score = (exact, quant_ok, overlap)
             if best is None or score > best[0]:
                 best = (score, surface, exact, overlap, quant_ok)

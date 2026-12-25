@@ -275,6 +275,44 @@ def connect_readonly(db_path: str) -> sqlite3.Connection:
     return connection
 
 
+def lookup_rows(
+    db_path: str,
+    ids: list[str],
+    columns: tuple[str, ...] = ("id", "title", "abstract", "comments", "journal_ref", "v1_date"),
+) -> dict[str, dict[str, Any]]:
+    """Return raw ``papers`` rows keyed by arXiv id, for a list of ids.
+
+    Unlike the search path this feeds an arbitrary id set (not an FTS query) and
+    hands back the raw columns — callers need ``comments``/``journal_ref`` which
+    the search projection drops. Missing ids are simply absent from the result.
+    Chunked to stay well under SQLite's bound-parameter ceiling; ids are matched
+    exactly (callers normalize first, since ``papers.id`` stores the bare form).
+    """
+    wanted = sorted({i for i in ids if i})
+    if not wanted:
+        return {}
+    allowed = {"id", "title", "abstract", "authors", "comments", "journal_ref", "categories", "v1_date"}
+    cols = [c for c in columns if c in allowed]
+    if "id" not in cols:
+        cols.insert(0, "id")
+    select = ", ".join(cols)
+    out: dict[str, dict[str, Any]] = {}
+    connection = connect_readonly(db_path)
+    try:
+        chunk_size = 500
+        for start in range(0, len(wanted), chunk_size):
+            chunk = wanted[start : start + chunk_size]
+            query = f"SELECT {select} FROM papers WHERE id IN ({','.join('?' * len(chunk))})"
+            cursor = connection.execute(query, chunk)
+            names = [d[0] for d in cursor.description]
+            for row in cursor:
+                record = dict(zip(names, row))
+                out[str(record["id"])] = record
+    finally:
+        connection.close()
+    return out
+
+
 class _DateTable:
     """rowid -> v1_date lookup, built once per process from the covering
     ``papers_v1_date`` index (~50 MB sequential read) instead of per-row table
